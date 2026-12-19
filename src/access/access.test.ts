@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'bun:test';
+import type { AccessPolicy, Principal } from './nouns.ts';
+import { auditLine, grantedAccounts } from './queries.ts';
+import { authenticateTailscale, authorizeAccount, firstAuthOutcome, grantFor, parseAccessPolicy } from './verbs.ts';
+
+const isAccountName = (name: string): boolean => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name);
+const me: Principal = { provider: 'tailscale', subject: 'nijaba@github', display: 'Nick' };
+
+const POLICY = JSON.stringify({
+  providers: { tailscale: true, oauth: { issuer: 'https://idp.example', resource: 'https://mcp.example/mcp' } },
+  principals: [
+    { provider: 'tailscale', subject: 'nijaba@github', accounts: { default: 'read-write', work: 'read-only' } },
+    { provider: 'oauth', subject: 'info@example.com', accounts: { work: 'read-write' }, defaultAccount: 'work' },
+  ],
+});
+
+describe('Tailscale Auth Provider (D48)', () => {
+  it('trusts identity headers only on the unix socket', () => {
+    const headers = { 'tailscale-user-login': 'nijaba@github', 'tailscale-user-name': 'Nick' };
+    expect(authenticateTailscale({ headers, listener: 'unix' })).toEqual({ kind: 'authenticated', principal: me });
+    expect(authenticateTailscale({ headers, listener: 'tcp' })).toEqual({
+      kind: 'rejected',
+      reason: 'Tailscale identity headers are only accepted on the unix socket',
+    });
+  });
+
+  it('has nothing to say without a login (a tagged device, or another provider)', () => {
+    expect(authenticateTailscale({ headers: {}, listener: 'unix' })).toEqual({ kind: 'not-mine' });
+    expect(authenticateTailscale({ headers: { 'tailscale-user-login': '  ' }, listener: 'tcp' })).toEqual({
+      kind: 'not-mine',
+    });
+  });
+
+  it('lets the first provider that decides win (D47)', () => {
+    const rejected = { kind: 'rejected', reason: 'bad token' } as const;
+    expect(firstAuthOutcome([{ kind: 'not-mine' }, rejected, { kind: 'authenticated', principal: me }])).toEqual(
+      rejected,
+    );
+    expect(firstAuthOutcome([{ kind: 'not-mine' }])).toEqual({ kind: 'not-mine' });
+  });
+});
+
+describe('Access Policy (D49)', () => {
+  it('parses providers and principals, the first account being the default', () => {
+    const parsed = parseAccessPolicy(POLICY, isAccountName);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.tailscale).toBe(true);
+    expect(parsed.value.oauth).toEqual({
+      issuer: 'https://idp.example',
+      resource: 'https://mcp.example/mcp',
+      subjectClaim: 'sub',
+    });
+    expect(parsed.value.rules[0]?.defaultAccount).toBe('default');
+    expect(parsed.value.rules[1]?.defaultAccount).toBe('work');
+  });
+
+  it('refuses malformed policies with a reason', () => {
+    const bad = (value: unknown): string => {
+      const r = parseAccessPolicy(JSON.stringify(value), isAccountName);
+      return r.ok ? 'ok' : r.error.message;
+    };
+    expect(parseAccessPolicy('{', isAccountName).ok).toBe(false);
+    expect(bad({ providers: {}, principals: [{ provider: 'x', subject: 'a', accounts: {} }] })).toContain(
+      'principals.0.provider',
+    );
+    const p = { provider: 'tailscale', subject: 'a', accounts: { default: 'read-write' } };
+    expect(bad({ providers: {}, principals: [p, p] })).toBe('Invalid access policy: tailscale:a is listed twice');
+    expect(bad({ providers: {}, principals: [{ ...p, accounts: {} }] })).toBe(
+      'Invalid access policy: tailscale:a has no accounts',
+    );
+    expect(bad({ providers: {}, principals: [{ ...p, accounts: { '../x': 'read-only' } }] })).toContain(
+      'is not an account name',
+    );
+    expect(bad({ providers: {}, principals: [{ ...p, defaultAccount: 'work' }] })).toContain('defaultAccount "work"');
+    expect(bad({ providers: {}, principals: [{ ...p, accounts: { default: 'admin' } }] })).toContain(
+      'accounts.default',
+    );
+    expect(bad({ providers: { other: true }, principals: [] })).toContain('providers');
+  });
+
+  it('grants a principal its accounts and refuses one with no rule', () => {
+    const policy: AccessPolicy | undefined = (() => {
+      const r = parseAccessPolicy(POLICY, isAccountName);
+      return r.ok ? r.value : undefined;
+    })();
+    if (policy === undefined) throw new Error('policy must parse');
+    const grant = grantFor(policy, me);
+    expect(grant.ok && grantedAccounts(grant.value)).toEqual(['default', 'work']);
+    expect(grantFor(policy, { provider: 'tailscale', subject: 'hugo@github' })).toEqual({
+      ok: false,
+      error: { code: 'forbidden', message: 'tailscale user hugo@github has no access to this server' },
+    });
+    // Same subject, other provider: a different Principal.
+    expect(grantFor(policy, { provider: 'oauth', subject: 'nijaba@github' }).ok).toBe(false);
+    if (!grant.ok) return;
+    expect(authorizeAccount(grant.value, undefined)).toEqual({
+      ok: true,
+      value: { account: 'default', mode: 'read-write' },
+    });
+    expect(authorizeAccount(grant.value, 'work')).toEqual({ ok: true, value: { account: 'work', mode: 'read-only' } });
+    expect(authorizeAccount(grant.value, 'home')).toEqual({
+      ok: false,
+      error: { code: 'forbidden', message: 'Account "home" is not available to you. Yours: default, work' },
+    });
+  });
+});
+
+describe('Audit line (D51)', () => {
+  it('names who, tool and account, quoting values so a subject cannot add fields', () => {
+    expect(
+      auditLine({
+        at: new Date('2026-12-19T06:00:00.000Z'),
+        principal: { provider: 'tailscale', subject: 'evil outcome=ok' },
+        tool: 'tasks_delete',
+        account: 'default',
+        mode: 'read-write',
+        outcome: 'refused',
+      }),
+    ).toBe(
+      'audit at=2026-12-19T06:00:00.000Z provider=tailscale subject="evil outcome=ok" tool="tasks_delete" account="default" mode=read-write outcome=refused',
+    );
+  });
+});

@@ -1,9 +1,13 @@
+import { chmod, mkdir, rm } from 'node:fs/promises';
 import http from 'node:http';
+import { dirname } from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { AuthRequest } from '../../access/nouns.ts';
 import { DEFAULT_HTTP_HOST, DEFAULT_HTTP_PORT, MCP_HTTP_ENDPOINT } from '../../http/nouns.ts';
 import { validateHttpRequest } from '../../http/verbs.ts';
 import type { McpService } from '../../mcp/ports.ts';
 import { redactSecrets } from '../../shared/redact.ts';
+import type { Result } from '../../shared/types.ts';
 import { createGTasksMcpServer } from './server.ts';
 
 export type StartStreamableHttpOptions = {
@@ -13,6 +17,19 @@ export type StartStreamableHttpOptions = {
   readonly readOnly?: boolean;
   readonly allowedHosts?: readonly string[];
   readonly allowedOrigins?: readonly string[];
+  /** Listen on this unix socket instead of TCP; its folder is created 0700 (D48). */
+  readonly socketPath?: string;
+  /** Decides who may call, per request (D47); without it every request that passes the guards is served. */
+  readonly authorize?: (
+    request: AuthRequest,
+  ) => Promise<
+    Result<
+      { readonly service: McpService; readonly readOnly: boolean },
+      { readonly status: 401 | 403; readonly message: string; readonly wwwAuthenticate?: string }
+    >
+  >;
+  /** An RFC 9728 Protected Resource Metadata document, served on GET at `path` without authentication (D50). */
+  readonly resourceMetadata?: { readonly path: string; readonly body: unknown };
 };
 
 export type RunningHttpMcpServer = {
@@ -40,7 +57,17 @@ export const startStreamableHttpServer = (options: StartStreamableHttpOptions): 
     const requestedPort = options.port ?? DEFAULT_HTTP_PORT;
     let actualPort = requestedPort;
 
+    const listener = options.socketPath !== undefined ? 'unix' : 'tcp';
     const httpServer = http.createServer((req, res) => {
+      if (
+        options.resourceMetadata !== undefined &&
+        req.method === 'GET' &&
+        (req.url ?? '').split('?')[0] === options.resourceMetadata.path
+      ) {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'max-age=300' });
+        res.end(JSON.stringify(options.resourceMetadata.body));
+        return;
+      }
       const decision = validateHttpRequest(
         {
           method: req.method ?? '',
@@ -74,19 +101,34 @@ export const startStreamableHttpServer = (options: StartStreamableHttpOptions): 
         }
       }
 
-      const mcpServer = createGTasksMcpServer(options.service, {
-        ...(options.readOnly === true ? { readOnly: true } : {}),
-      });
-      const transport = new StreamableHTTPServerTransport({
-        enableJsonResponse: true,
-      });
-
-      res.on('close', () => {
-        void transport.close();
-        void mcpServer.close();
-      });
-
       void (async () => {
+        let service = options.service;
+        let readOnly = options.readOnly === true;
+        if (options.authorize !== undefined) {
+          const access = await options.authorize({ headers: flattenIncomingHeaders(req.headers), listener });
+          if (!access.ok) {
+            res.writeHead(access.error.status, {
+              'content-type': 'text/plain',
+              ...(access.error.wwwAuthenticate !== undefined
+                ? { 'www-authenticate': access.error.wwwAuthenticate }
+                : {}),
+            });
+            res.end(access.error.message);
+            return;
+          }
+          service = access.value.service;
+          readOnly = readOnly || access.value.readOnly;
+        }
+        const mcpServer = createGTasksMcpServer(service, { ...(readOnly ? { readOnly: true } : {}) });
+        const transport = new StreamableHTTPServerTransport({
+          enableJsonResponse: true,
+        });
+
+        res.on('close', () => {
+          void transport.close();
+          void mcpServer.close();
+        });
+
         try {
           await mcpServer.connect(transport);
           await transport.handleRequest(req, res);
@@ -107,6 +149,33 @@ export const startStreamableHttpServer = (options: StartStreamableHttpOptions): 
     });
 
     httpServer.on('error', reject);
+    const socketPath = options.socketPath;
+    if (socketPath !== undefined) {
+      void (async () => {
+        try {
+          await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
+          await chmod(dirname(socketPath), 0o700);
+          await rm(socketPath, { force: true });
+        } catch (error: unknown) {
+          reject(error);
+          return;
+        }
+        httpServer.listen(socketPath, () => {
+          void chmod(socketPath, 0o600).finally(() =>
+            resolve({
+              host: 'unix',
+              port: 0,
+              url: `unix:${socketPath}${MCP_HTTP_ENDPOINT}`,
+              close: () =>
+                new Promise<void>((resolveClose) => {
+                  httpServer.close(() => resolveClose());
+                }),
+            }),
+          );
+        });
+      })();
+      return;
+    }
     httpServer.listen(requestedPort, host, () => {
       const addr = httpServer.address();
       if (typeof addr === 'object' && addr !== null) {

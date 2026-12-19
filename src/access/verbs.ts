@@ -1,0 +1,169 @@
+import { z } from 'zod';
+import { err, ok, type Result } from '../shared/types.ts';
+import type {
+  AccessError,
+  AccessPolicy,
+  AccessRule,
+  AuthOutcome,
+  AuthRequest,
+  Grant,
+  GrantMode,
+  Principal,
+} from './nouns.ts';
+
+/** The identity headers `tailscale serve` adds for a request from a user's device (D48). */
+const TAILSCALE_LOGIN_HEADER = 'tailscale-user-login';
+const TAILSCALE_NAME_HEADER = 'tailscale-user-name';
+
+/**
+ * The Tailscale Auth Provider (D48). Its identity headers are trusted only on the unix socket, which only
+ * `tailscale serve` and the owner's own processes can open; on TCP they could be forged by any local process, so a
+ * request carrying them there is rejected outright.
+ */
+export const authenticateTailscale = (request: AuthRequest): AuthOutcome => {
+  const login = request.headers[TAILSCALE_LOGIN_HEADER]?.trim();
+  if (login === undefined || login.length === 0) return { kind: 'not-mine' };
+  if (request.listener !== 'unix') {
+    return { kind: 'rejected', reason: 'Tailscale identity headers are only accepted on the unix socket' };
+  }
+  const name = request.headers[TAILSCALE_NAME_HEADER]?.trim();
+  return {
+    kind: 'authenticated',
+    principal: {
+      provider: 'tailscale',
+      subject: login,
+      ...(name !== undefined && name.length > 0 ? { display: name } : {}),
+    },
+  };
+};
+
+/**
+ * Runs the Auth Providers in order (D47): the first that authenticates or rejects decides; when none does, the
+ * request is unauthenticated.
+ */
+export const firstAuthOutcome = (outcomes: readonly AuthOutcome[]): AuthOutcome =>
+  outcomes.find((outcome) => outcome.kind !== 'not-mine') ?? { kind: 'not-mine' };
+
+const modeSchema = z.enum(['read-only', 'read-write']);
+
+const policySchema = z
+  .object({
+    providers: z
+      .object({
+        tailscale: z.boolean().optional(),
+        oauth: z
+          .object({
+            issuer: z.string().url(),
+            resource: z.string().url(),
+            jwksUri: z.string().url().optional(),
+            subjectClaim: z.enum(['sub', 'email']).optional(),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict(),
+    principals: z.array(
+      z
+        .object({
+          provider: z.enum(['tailscale', 'oauth', 'local']),
+          subject: z.string().trim().min(1),
+          accounts: z.record(z.string(), modeSchema),
+          defaultAccount: z.string().optional(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+const invalid = (message: string): AccessError => ({
+  code: 'invalid_policy',
+  message: `Invalid access policy: ${message}`,
+});
+
+/**
+ * Parses the Access Policy file (D49). `isAccountName` is the Account name rule, passed in so this context does not
+ * restate it. A Principal listed twice, an empty or unknown default Account, or a malformed name is refused.
+ */
+export const parseAccessPolicy = (
+  raw: string,
+  isAccountName: (name: string) => boolean,
+): Result<AccessPolicy, AccessError> => {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return err(invalid('not valid JSON'));
+  }
+  const parsed = policySchema.safeParse(json);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return err(invalid(issue !== undefined ? `${issue.path.join('.') || '(root)'}: ${issue.message}` : 'bad shape'));
+  }
+  const seen = new Set<string>();
+  const rules: AccessRule[] = [];
+  for (const entry of parsed.data.principals) {
+    const key = `${entry.provider}:${entry.subject}`;
+    if (seen.has(key)) return err(invalid(`${key} is listed twice`));
+    seen.add(key);
+    const accounts = Object.entries(entry.accounts).map(([account, mode]) => ({ account, mode }));
+    const bad = accounts.find((a) => !isAccountName(a.account));
+    if (bad !== undefined) return err(invalid(`${key}: "${bad.account}" is not an account name`));
+    const first = accounts[0];
+    if (first === undefined) return err(invalid(`${key} has no accounts`));
+    const defaultAccount = entry.defaultAccount ?? first.account;
+    if (!accounts.some((a) => a.account === defaultAccount)) {
+      return err(invalid(`${key}: defaultAccount "${defaultAccount}" is not one of its accounts`));
+    }
+    rules.push({ provider: entry.provider, subject: entry.subject, accounts, defaultAccount });
+  }
+  const oauth = parsed.data.providers.oauth;
+  return ok({
+    tailscale: parsed.data.providers.tailscale === true,
+    ...(oauth !== undefined
+      ? {
+          oauth: {
+            issuer: oauth.issuer,
+            resource: oauth.resource,
+            ...(oauth.jwksUri !== undefined ? { jwksUri: oauth.jwksUri } : {}),
+            subjectClaim: oauth.subjectClaim ?? 'sub',
+          },
+        }
+      : {}),
+    rules,
+  });
+};
+
+/** What a Principal may do under the Access Policy (D49); a Principal with no rule is refused. */
+export const grantFor = (policy: AccessPolicy, principal: Principal): Result<Grant, AccessError> => {
+  const rule = policy.rules.find((r) => r.provider === principal.provider && r.subject === principal.subject);
+  if (rule === undefined) {
+    return err({
+      code: 'forbidden',
+      message: `${principal.provider} user ${principal.subject} has no access to this server`,
+    });
+  }
+  return ok({
+    principal,
+    accounts: new Map(rule.accounts.map((a) => [a.account, a.mode])),
+    defaultAccount: rule.defaultAccount,
+  });
+};
+
+/**
+ * Picks the Account a call acts as (D49): the one it names, which must be granted, or the Grant's default. Its mode
+ * is the Grant's; the caller lowers it further for global read-only and credential scope (D30).
+ */
+export const authorizeAccount = (
+  grant: Grant,
+  requested: string | undefined,
+): Result<{ readonly account: string; readonly mode: GrantMode }, AccessError> => {
+  const account = requested ?? grant.defaultAccount;
+  const mode = grant.accounts.get(account);
+  if (mode === undefined) {
+    return err({
+      code: 'forbidden',
+      message: `Account "${account}" is not available to you. Yours: ${[...grant.accounts.keys()].join(', ')}`,
+    });
+  }
+  return ok({ account, mode });
+};

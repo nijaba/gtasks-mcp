@@ -1,6 +1,9 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { OAuthResourceConfig } from '../access/nouns.ts';
+import type { AuthenticateRequest } from '../access/ports.ts';
+import { authenticateTailscale, parseAccessPolicy } from '../access/verbs.ts';
 import { type AccountName, DEFAULT_ACCOUNT } from '../auth/nouns.ts';
-import { parseAccountName, parseReadOnlyEnv } from '../auth/verbs.ts';
+import { parseAccountName, parseReadOnlyEnv, resolveAccessPolicyPath } from '../auth/verbs.ts';
 import { validateApiBaseUrl } from '../cli/verbs.ts';
 import { nonLoopbackWarning, parseAllowedList } from '../http/queries.ts';
 import { readNodeEnv } from '../integrations/env/node.ts';
@@ -13,11 +16,20 @@ import { createGoogleOAuthAdapter } from '../integrations/oauth/client.ts';
 import { createAuthRuntime } from '../integrations/oauth/runtime.ts';
 import type { McpService } from '../mcp/ports.ts';
 import { err, ok, type Result } from '../shared/types.ts';
+import { type AccessGateDeps, createAccessGate } from './http-access.ts';
 import { createMcpService, type McpAccounts } from './mcp-service.ts';
 
 export const createLiveMcpService = (
   options: { readonly readOnly?: boolean } = {},
-): Result<{ readonly service: McpService; readonly readOnly: boolean }, string> => {
+): Result<
+  {
+    readonly service: McpService;
+    readonly readOnly: boolean;
+    readonly serviceFor: AccessGateDeps['serviceFor'];
+    readonly storedAccounts: AccessGateDeps['storedAccounts'];
+  },
+  string
+> => {
   const baseUrlRes = validateApiBaseUrl(process.env.GTASKS_API_BASE_URL);
   if (!baseUrlRes.ok) return baseUrlRes;
 
@@ -27,7 +39,11 @@ export const createLiveMcpService = (
 
   const baseUrl = baseUrlRes.value;
   /** A service acting as one Account, with its own credentials and Access Mode (D30, D43). */
-  const serviceForAccount = (account: AccountName, accounts?: McpAccounts): McpService => {
+  const serviceForAccount = (
+    account: AccountName,
+    accounts?: McpAccounts,
+    readOnly: boolean = configuredReadOnly,
+  ): McpService => {
     const auth = createAuthRuntime({
       readEnv: readNodeEnv,
       fs: createNodeFsStore(),
@@ -46,10 +62,11 @@ export const createLiveMcpService = (
     });
     return createMcpService({
       gtasks,
-      ...(configuredReadOnly ? { readOnly: true } : {}),
+      ...(readOnly ? { readOnly: true } : {}),
       ...(accounts !== undefined ? { accounts } : {}),
+      ...(account !== DEFAULT_ACCOUNT ? { selfAccount: account } : {}),
       getAccessMode: async (): Promise<Result<'read-only' | 'read-write', string>> => {
-        const modeRes = await auth.getAccessMode(configuredReadOnly);
+        const modeRes = await auth.getAccessMode(readOnly);
         if (!modeRes.ok) return err(modeRes.error.message);
         return ok(modeRes.value);
       },
@@ -85,7 +102,52 @@ export const createLiveMcpService = (
 
   const service = serviceForAccount(DEFAULT_ACCOUNT, accounts);
 
-  return ok({ service, readOnly: configuredReadOnly });
+  /** A service for one Account at a mode the Access Policy chose (D49), for the HTTP access gate. */
+  const serviceFor: AccessGateDeps['serviceFor'] = (name, opts) => {
+    const account = parseAccountName(name);
+    const resolved = account.ok ? account.value : DEFAULT_ACCOUNT;
+    return serviceForAccount(resolved, opts.accounts, opts.readOnly);
+  };
+
+  return ok({ service, readOnly: configuredReadOnly, serviceFor, storedAccounts: accounts.list });
+};
+
+/**
+ * Builds the HTTP access gate from the Access Policy file (D47-D50), or nothing when there is no file: the server
+ * then serves every request that passes the Host/Origin guards, as before (D26).
+ */
+const loadAccessGate = async (
+  live: {
+    readonly readOnly: boolean;
+    readonly serviceFor: AccessGateDeps['serviceFor'];
+    readonly storedAccounts: AccessGateDeps['storedAccounts'];
+  },
+  createOAuthProvider: ((config: OAuthResourceConfig) => AuthenticateRequest) | undefined,
+): Promise<Result<ReturnType<typeof createAccessGate> | undefined, string>> => {
+  const path = resolveAccessPolicyPath(readNodeEnv());
+  const raw = await createNodeFsStore().readFile(path);
+  if (!raw.ok) return err(raw.error);
+  if (raw.value === undefined) return ok(undefined);
+  const policy = parseAccessPolicy(raw.value, (name) => parseAccountName(name).ok);
+  if (!policy.ok) return err(`${path}: ${policy.error.message}`);
+  const providers: AuthenticateRequest[] = [];
+  if (policy.value.tailscale) providers.push(async (request) => authenticateTailscale(request));
+  if (policy.value.oauth !== undefined) {
+    if (createOAuthProvider === undefined) return err(`${path}: OAuth is configured but not available in this build`);
+    providers.push(createOAuthProvider(policy.value.oauth));
+  }
+  if (providers.length === 0) return err(`${path}: no Auth Provider is enabled`);
+  return ok(
+    createAccessGate({
+      policy: policy.value,
+      providers,
+      serviceFor: live.serviceFor,
+      storedAccounts: live.storedAccounts,
+      serverReadOnly: live.readOnly,
+      audit: (line) => process.stderr.write(`${line}\n`),
+      now: () => new Date(),
+    }),
+  );
 };
 
 export const startStdioServer = async (options: { readonly readOnly?: boolean } = {}): Promise<void> => {
@@ -125,10 +187,17 @@ export const runServerMain = async (argv: readonly string[]): Promise<void> => {
       }
       const allowedHosts = parseAllowedList(process.env.GTASKS_ALLOWED_HOSTS);
       const allowedOrigins = parseAllowedList(process.env.GTASKS_ALLOWED_ORIGINS);
+      const gate = await loadAccessGate(live.value, undefined);
+      if (!gate.ok) {
+        process.stderr.write(`${gate.error}\n`);
+        process.exit(1);
+      }
       const running = await startStreamableHttpServer({
         service: live.value.service,
         host: mode.host,
         port: mode.port,
+        ...(mode.socket !== undefined ? { socketPath: mode.socket } : {}),
+        ...(gate.value !== undefined ? { authorize: gate.value } : {}),
         ...(live.value.readOnly ? { readOnly: true } : {}),
         ...(allowedHosts.length > 0 ? { allowedHosts } : {}),
         ...(allowedOrigins.length > 0 ? { allowedOrigins } : {}),

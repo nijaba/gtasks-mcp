@@ -101,6 +101,8 @@ export type CreateMcpServiceOptions = {
   readonly getAccessMode?: () => Promise<Result<'read-only' | 'read-write', string>>;
   /** The other signed-in Accounts; without it only `default` exists (D43). */
   readonly accounts?: McpAccounts;
+  /** The Account this service acts as when a call names none: `default`, or a caller's own default (D43, D49). */
+  readonly selfAccount?: string;
   /** The clock a tool call's deadline is measured on (D45); the real clock when left out. */
   readonly now?: Now;
 };
@@ -196,6 +198,7 @@ export const createMcpService = (options: CreateMcpServiceOptions): McpService =
 
 const createUnguardedMcpService = (options: CreateMcpServiceOptions): McpService => {
   const { gtasks } = options;
+  const selfAccount = options.selfAccount ?? DEFAULT_ACCOUNT;
   const defaultPageSize = options.defaultResourcePageSize ?? DEFAULT_RESOURCE_PAGE_SIZE;
 
   const listAllTaskLists = async (): Promise<Result<readonly TaskList[], McpError>> => {
@@ -292,9 +295,9 @@ const createUnguardedMcpService = (options: CreateMcpServiceOptions): McpService
       if (split.value.account !== undefined && name !== 'accounts_list') {
         const account = parseAccountName(split.value.account);
         if (!account.ok) return errText(account.error.message);
-        if (account.value !== DEFAULT_ACCOUNT) {
+        if (account.value !== selfAccount) {
           if (options.accounts === undefined) {
-            return errText(`Account "${account.value}" not found. Available: ${DEFAULT_ACCOUNT}`);
+            return errText(`Account "${account.value}" not found. Available: ${selfAccount}`);
           }
           const other = await options.accounts.serviceFor(account.value);
           if (!other.ok) return errText(other.error);
@@ -674,11 +677,11 @@ const createUnguardedMcpService = (options: CreateMcpServiceOptions): McpService
           });
         }
         case 'accounts_list': {
-          const listed = options.accounts !== undefined ? await options.accounts.list() : ok([DEFAULT_ACCOUNT]);
+          const listed = options.accounts !== undefined ? await options.accounts.list() : ok([selfAccount]);
           if (!listed.ok) return errText(listed.error);
           const accounts = listed.value.map((accountName) => ({
             name: accountName,
-            isDefault: accountName === DEFAULT_ACCOUNT,
+            isDefault: accountName === selfAccount,
           }));
           if (accounts.length === 0) {
             return okResult(['No accounts are signed in. Run `gtasks auth login` first.'], { accounts });
