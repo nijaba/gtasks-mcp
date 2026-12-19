@@ -1,0 +1,78 @@
+/**
+ * Access: who is calling the MCP server over HTTP, and which Google accounts they may use (D47-D50, proposed).
+ * Authentication is modular: each Auth Provider turns a request into a Principal or declines; the Access Policy
+ * then maps the Principal to its Accounts (one Principal, many Accounts).
+ */
+
+/** Where a Principal's identity came from (D47). `local` is the owner on stdio and the CLI. */
+export type AuthProviderName = 'tailscale' | 'oauth' | 'local';
+
+/** Someone the server has authenticated (D47). `subject` is stable per provider (a login or a `sub`). */
+export type Principal = {
+  readonly provider: AuthProviderName;
+  readonly subject: string;
+  readonly display?: string;
+};
+
+/** Which socket a request arrived on: only the unix socket can carry trusted Tailscale identity headers (D48). */
+export type Listener = 'tcp' | 'unix';
+
+/** What an Auth Provider sees of an HTTP request (D47). Header names are lowercase. */
+export type AuthRequest = {
+  readonly headers: Readonly<Record<string, string | undefined>>;
+  readonly listener: Listener;
+};
+
+/**
+ * What an Auth Provider says about a request (D47): who it is, that it has nothing to say (the next provider is
+ * asked), or that the request carries credentials it rejects (the request is refused, no other provider is asked).
+ */
+export type AuthOutcome =
+  | { readonly kind: 'authenticated'; readonly principal: Principal }
+  | { readonly kind: 'not-mine' }
+  | { readonly kind: 'rejected'; readonly reason: string };
+
+/** How a Principal may use an Account (D49). */
+export type GrantMode = 'read-only' | 'read-write';
+
+/** One line of the Access Policy: a Principal and the Accounts it may use (D49). */
+export type AccessRule = {
+  readonly provider: AuthProviderName;
+  readonly subject: string;
+  /** Account name -> mode, in the order given; the first is the default unless `defaultAccount` says otherwise. */
+  readonly accounts: readonly { readonly account: string; readonly mode: GrantMode }[];
+  readonly defaultAccount: string;
+};
+
+/** OAuth 2.1 resource-server settings, MCP 2025-11-25 authorization (D50). */
+export type OAuthResourceConfig = {
+  /** The authorization server's issuer URL; tokens must carry it as `iss`. */
+  readonly issuer: string;
+  /** This MCP endpoint's URL; tokens must carry it in `aud` (RFC 8707 resource indicator). */
+  readonly resource: string;
+  /** Where the issuer publishes its signing keys; discovered from the issuer when left out. */
+  readonly jwksUri?: string;
+  /** Which claim names the Principal: `sub` (default) or `email`. */
+  readonly subjectClaim: 'sub' | 'email';
+};
+
+/** The Access Policy, read from `access.json` (D49). */
+export type AccessPolicy = {
+  readonly tailscale: boolean;
+  readonly oauth?: OAuthResourceConfig;
+  readonly rules: readonly AccessRule[];
+};
+
+/** What a Principal may do: its Accounts and modes, and the one used when a call names none (D49). */
+export type Grant = {
+  readonly principal: Principal;
+  readonly accounts: ReadonlyMap<string, GrantMode>;
+  readonly defaultAccount: string;
+};
+
+export type AccessErrorCode = 'invalid_policy' | 'unauthenticated' | 'forbidden';
+
+export type AccessError = {
+  readonly code: AccessErrorCode;
+  readonly message: string;
+};
