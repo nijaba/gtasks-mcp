@@ -88,7 +88,7 @@ system computes a value for us, its rule for it is recorded here, as that system
 | Local Filesystem | Reading OAuth Client Config and reading/writing OAuth Credentials with `0600` permissions under the OS user config dir | D6 |
 | OS Environment | Operator configuration (`GTASKS_OAUTH_KEYS_PATH`, `GTASKS_CREDENTIALS_PATH`, `GTASKS_CLIENT_ID`, `GTASKS_CLIENT_SECRET`, `GTASKS_READ_ONLY`, `GTASKS_ALLOWED_HOSTS`, `GTASKS_ALLOWED_ORIGINS`, `GTASKS_API_BASE_URL`) | D5, D6, D26, D28, D30 |
 | Local Browser / Loopback HTTP | Opening or printing the Google OAuth consent URL and receiving the localhost callback during explicit `gtasks auth` | D6 |
-| Clock | Token expiry checks and request timeouts | D6 |
+| Clock | Token expiry checks, request timeouts, and MCP tool call deadlines | D6, D45 |
 
 ## Functional Requirements
 
@@ -315,6 +315,10 @@ for an undecided rule and will change with it.
 ### D44. `.` and `..` are never ids
 
 - **Decided (2026-12-19):** A `taskListId`, `taskId`, `parent`, `previous` or `destinationTasklist` that is `.` or `..` after trimming is refused locally as `invalid_request` before any Google Tasks API call, on every tool, CLI command and Task Resource URI (percent-encoded `%2E` forms included), because a URL collapses such a path segment into another path. Ids that merely contain dots, and `@default`, are unaffected; no other character rule is added, as Google's id format is not published. As a second guard, the REST client (`D19`) never sends a request whose path holds such a segment.
+
+### D45. One MCP tool call stops calling Google Tasks API after `120s`
+
+- **Decided (2026-12-19):** Every MCP tool call has a `120s` deadline (`MCP_TOOL_CALL_DEADLINE_MS`), measured on the Clock from when the call starts. It is checked before each Google Tasks API call the tool makes (title lookups included, `D35`); once it has passed, no further call is sent and the tool returns `isError: true` naming how many Google Tasks API calls it made. A call already in flight is not cut short: it keeps its own timeout and retries (`D19`, `D33`). A tool that changes several Tasks says what it finished, as `D38`, `D39` and `D40` already do on any failure; nothing is rolled back. Each tool call, including one for another Account (`D43`), has its own deadline. MCP Resources and the CLI have none.
 
 ## Undecided Questions
 
