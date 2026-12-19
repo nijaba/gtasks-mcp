@@ -31,7 +31,7 @@ import {
   validateListTaskListsRequest,
   validateUpdateTaskListRequest,
 } from '../tasklists/verbs.ts';
-import { MAX_SEARCH_SCAN_PAGES, type Task } from '../tasks/nouns.ts';
+import { MAX_SEARCH_SCAN_PAGES, MAX_TASK_TREE_TASKS, type Task, type TaskTreeNode } from '../tasks/nouns.ts';
 import type {
   ClearTasksPort,
   CreateTaskPort,
@@ -41,7 +41,14 @@ import type {
   MoveTaskPort,
   UpdateTaskPort,
 } from '../tasks/ports.ts';
-import { filterTasksByQuery, formatSearchResult, formatTaskDetail, formatTaskPage } from '../tasks/queries.ts';
+import {
+  filterTasksByQuery,
+  formatSearchResult,
+  formatTaskDetail,
+  formatTaskPage,
+  formatTaskTree,
+  taskTree,
+} from '../tasks/queries.ts';
 import {
   mapTaskApiError,
   validateClearTasksRequest,
@@ -51,6 +58,7 @@ import {
   validateListTasksRequest,
   validateMoveTaskRequest,
   validateSearchTasksRequest,
+  validateTaskTreeRequest,
   validateUpdateTaskRequest,
 } from '../tasks/verbs.ts';
 
@@ -328,6 +336,75 @@ export const createMcpService = (options: CreateMcpServiceOptions): McpService =
             default:
               return req satisfies never;
           }
+        }
+        case 'tasks_tree': {
+          const validated = validateTaskTreeRequest(call.args);
+          if (!validated.ok) return errText(validated.error.message);
+          const req = validated.value;
+
+          const readList = async (
+            listId: TaskListId,
+          ): Promise<Result<{ readonly items: readonly Task[]; readonly truncated: boolean }, string>> => {
+            const items: Task[] = [];
+            let pageToken: string | undefined;
+            for (;;) {
+              const page = await gtasks.listTasks({
+                taskListId: listId,
+                maxResults: 100,
+                showCompleted: req.includeCompleted,
+                showHidden: req.includeCompleted,
+                showDeleted: false,
+                showAssigned: false,
+                ...(pageToken !== undefined ? { pageToken } : {}),
+              });
+              if (!page.ok) return err(mapTaskApiError(page.error, listId, 'task-list').message);
+              items.push(...page.value.items);
+              if (page.value.nextPageToken === undefined) return ok({ items, truncated: false });
+              if (items.length >= MAX_TASK_TREE_TASKS) return ok({ items, truncated: true });
+              pageToken = page.value.nextPageToken;
+            }
+          };
+
+          let lists: readonly TaskList[];
+          switch (req.kind) {
+            case 'single-list': {
+              const found = await gtasks.getTaskList(req.taskListId);
+              if (!found.ok) return errText(mapTaskListApiError(found.error, req.taskListId).message);
+              lists = [found.value];
+              break;
+            }
+            case 'all-lists': {
+              const listed = await listAllTaskLists();
+              if (!listed.ok) return errText(listed.error.message);
+              lists = listed.value;
+              break;
+            }
+            default:
+              return req satisfies never;
+          }
+
+          const sections: {
+            readonly taskList: TaskList;
+            readonly nodes: readonly TaskTreeNode[];
+            readonly truncated: boolean;
+          }[] = [];
+          for (const list of lists) {
+            // Read through the list's own id: @default resolves to the real id in getTaskList.
+            const read = await readList(req.kind === 'single-list' ? req.taskListId : list.id);
+            if (!read.ok) return errText(read.error);
+            sections.push({ taskList: list, nodes: taskTree(read.value.items), truncated: read.value.truncated });
+          }
+          const toJson = (node: TaskTreeNode): Readonly<Record<string, unknown>> => ({
+            ...node.task,
+            subtasks: node.subtasks.map(toJson),
+          });
+          return okResult(formatTaskTree(sections), {
+            taskLists: sections.map((section) => ({
+              taskList: section.taskList,
+              tasks: section.nodes.map(toJson),
+              truncated: section.truncated,
+            })),
+          });
         }
         case 'tasks_create': {
           const validated = validateCreateTaskRequest(call.args);
