@@ -46,11 +46,9 @@ describe('Access Policy (D49)', () => {
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
     expect(parsed.value.tailscale).toBe(true);
-    expect(parsed.value.oauth).toEqual({
-      issuer: 'https://idp.example',
-      resource: 'https://mcp.example/mcp',
-      subjectClaim: 'sub',
-    });
+    expect(parsed.value.oauth).toEqual([
+      { issuer: 'https://idp.example', resource: 'https://mcp.example/mcp', subjectClaim: 'email' },
+    ]);
     expect(parsed.value.rules[0]?.defaultAccount).toBe('default');
     expect(parsed.value.rules[1]?.defaultAccount).toBe('work');
   });
@@ -77,6 +75,19 @@ describe('Access Policy (D49)', () => {
       'accounts.default',
     );
     expect(bad({ providers: { other: true }, principals: [] })).toContain('providers');
+    const google = { issuer: 'https://accounts.google.com', resource: 'https://a/mcp', audiences: ['client-id'] };
+    expect(bad({ providers: { oauth: [google, { ...google, issuer: 'https://idp.ts.net' }] }, principals: [] })).toBe(
+      'ok',
+    );
+    expect(bad({ providers: { oauth: [google, google] }, principals: [] })).toBe(
+      'Invalid access policy: an OAuth issuer is listed twice',
+    );
+    expect(
+      bad({
+        providers: { oauth: [google, { ...google, issuer: 'https://x', resource: 'https://b/mcp' }] },
+        principals: [],
+      }),
+    ).toBe('Invalid access policy: every OAuth issuer must name the same resource URL');
   });
 
   it('grants a principal its accounts and refuses one with no rule', () => {

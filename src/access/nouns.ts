@@ -50,16 +50,22 @@ export type OAuthResourceConfig = {
   readonly issuer: string;
   /** This MCP endpoint's URL; tokens must carry it in `aud` (RFC 8707 resource indicator). */
   readonly resource: string;
+  /**
+   * Other `aud` values accepted from this issuer (D52): Google's ID tokens carry the OAuth client id, not the
+   * resource URL.
+   */
+  readonly audiences?: readonly string[];
   /** Where the issuer publishes its signing keys; discovered from the issuer when left out. */
   readonly jwksUri?: string;
-  /** Which claim names the Principal: `sub` (default) or `email`. */
+  /** Which claim names the Principal: `email` (default, D53) or `sub`. */
   readonly subjectClaim: 'sub' | 'email';
 };
 
 /** The Access Policy, read from `access.json` (D49). */
 export type AccessPolicy = {
   readonly tailscale: boolean;
-  readonly oauth?: OAuthResourceConfig;
+  /** The trusted issuers, each checked on its own; all share one resource URL (D52). */
+  readonly oauth: readonly OAuthResourceConfig[];
   readonly rules: readonly AccessRule[];
 };
 

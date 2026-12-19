@@ -227,7 +227,8 @@ export const checkClaims = (
     return err('wrong issuer');
   }
   const audiences = typeof claims.aud === 'string' ? [claims.aud] : claims.aud;
-  if (!audiences.includes(config.resource)) {
+  const accepted = [config.resource, ...(config.audiences ?? [])];
+  if (!audiences.some((aud) => accepted.includes(aud))) {
     return err('wrong audience');
   }
   if (claims.exp <= nowSeconds - CLOCK_SKEW_SECONDS) {

@@ -101,7 +101,7 @@ claude mcp add gtasks -- npx -y gtasks mcp
 Start the stateless Streamable HTTP server (defaults to `127.0.0.1:3000` on `POST /mcp`):
 
 ```bash
-npx -y gtasks mcp --http --host 127.0.0.1 --port 3000
+npx -y gtasks mcp --http --no-auth --host 127.0.0.1 --port 3000
 ```
 
 | Flag | Default | Description |
@@ -109,6 +109,8 @@ npx -y gtasks mcp --http --host 127.0.0.1 --port 3000
 | `--http` | *(off — uses `stdio`)* | Enable stateless MCP `2025-11-25` Streamable HTTP transport on `POST /mcp` |
 | `--host <addr>` | `127.0.0.1` | Bind address (requires `--http`) |
 | `--port <n>` | `3000` | Listen port `1`–`65535` (requires `--http`) |
+| `--socket <path>` | *(off)* | Listen on a unix socket instead of TCP; needed for Tailscale identity (D48) |
+| `--no-auth` | *(off)* | Serve every caller without an access policy. Without it, `--http` needs `access.json` (D54) |
 | `--read-only` | *(off)* | Hide mutating tools from `tools/list` and refuse all mutations locally |
 
 Loopback listeners validate `Host` and `Origin` headers against loopback hosts (`403` on mismatch to block DNS rebinding). Unknown paths (including legacy `/sse`) return `404`, and non-`POST` methods on `/mcp` return `405` (`Allow: POST`). Non-loopback binds warn on `stderr` and honor `GTASKS_ALLOWED_HOSTS` / `GTASKS_ALLOWED_ORIGINS`. Loopback binds also accept the `Host`/`Origin` values listed there, so a local reverse proxy such as `tailscale serve` can forward its own hostname without widening the bind address.
@@ -145,7 +147,12 @@ tailscale serve --bg --https=8443 "unix:$XDG_RUNTIME_DIR/gtasks-mcp/mcp.sock"
 ```
 
 A request with no accepted identity gets `401`, someone not in the policy `403`. Each tool call logs one `audit` line
-(who, tool, account, outcome; never task content). Without `access.json` the server behaves as before.
+(who, tool, account, outcome; never task content). Without `access.json`, `--http` refuses to start unless given
+`--no-auth`, which serves every caller as before.
+
+`oauth` may list several issuers, such as Google and Tailscale's `tsidp`. Each token goes to the issuer it names.
+Callers are named by verified email unless `"subjectClaim": "sub"`. Google's ID tokens carry your OAuth client id
+rather than this server's URL, so list it in `"audiences"`.
 
 ### As a local CLI (`gtasks`)
 
@@ -171,7 +178,7 @@ docker run --rm -i \
 docker run --rm -p 127.0.0.1:3000:3000 \
   -v ~/.config/gtasks-mcp:/home/node/.config/gtasks-mcp \
   -e GTASKS_ALLOWED_HOSTS=localhost:3000,127.0.0.1:3000 \
-  gtasks-mcp --http --host 0.0.0.0 --port 3000
+  gtasks-mcp --http --no-auth --host 0.0.0.0 --port 3000
 ```
 
 ## MCP Tools (21)
@@ -240,7 +247,7 @@ gtasks <command> [subcommand] [options]
 
 | Command | Description |
 |---------|-------------|
-| `mcp [--http [--host <addr>] [--port <n>]] [--read-only]` | Start the MCP server (`stdio` or Streamable HTTP; alias for `gtasks-mcp`) |
+| `mcp [--http [--host <addr>] [--port <n> \| --socket <path>] [--no-auth]] [--read-only]` | Start the MCP server (`stdio` or Streamable HTTP; alias for `gtasks-mcp`) |
 | `auth login [--no-browser] [--read-only] [--json]` | Run loopback OAuth 2.0 login and persist `0600` credentials |
 | `auth status [--read-only] [--json]` | Show OAuth config, effective Access Mode, and token expiry status |
 | `auth logout [--json]` | Best-effort revoke token and remove local credentials |

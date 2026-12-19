@@ -350,11 +350,15 @@ const spawnHttpDistServer = async (
   port: number,
   env: Record<string, string>,
 ): Promise<{ readonly url: string; readonly stop: () => Promise<void> }> => {
-  const child = spawn(process.execPath, [distIndexPath, '--http', '--host', '127.0.0.1', '--port', String(port)], {
-    cwd: process.cwd(),
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const child = spawn(
+    process.execPath,
+    [distIndexPath, '--http', '--no-auth', '--host', '127.0.0.1', '--port', String(port)],
+    {
+      cwd: process.cwd(),
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
 
   let stderrBuf = '';
   let stdoutBuf = '';

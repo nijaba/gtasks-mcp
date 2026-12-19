@@ -46,20 +46,22 @@ export const firstAuthOutcome = (outcomes: readonly AuthOutcome[]): AuthOutcome 
 
 const modeSchema = z.enum(['read-only', 'read-write']);
 
+const issuerSchema = z
+  .object({
+    issuer: z.string().url(),
+    resource: z.string().url(),
+    audiences: z.array(z.string().min(1)).optional(),
+    jwksUri: z.string().url().optional(),
+    subjectClaim: z.enum(['sub', 'email']).optional(),
+  })
+  .strict();
+
 const policySchema = z
   .object({
     providers: z
       .object({
         tailscale: z.boolean().optional(),
-        oauth: z
-          .object({
-            issuer: z.string().url(),
-            resource: z.string().url(),
-            jwksUri: z.string().url().optional(),
-            subjectClaim: z.enum(['sub', 'email']).optional(),
-          })
-          .strict()
-          .optional(),
+        oauth: z.union([issuerSchema, z.array(issuerSchema)]).optional(),
       })
       .strict(),
     principals: z.array(
@@ -116,21 +118,21 @@ export const parseAccessPolicy = (
     }
     rules.push({ provider: entry.provider, subject: entry.subject, accounts, defaultAccount });
   }
-  const oauth = parsed.data.providers.oauth;
-  return ok({
-    tailscale: parsed.data.providers.tailscale === true,
-    ...(oauth !== undefined
-      ? {
-          oauth: {
-            issuer: oauth.issuer,
-            resource: oauth.resource,
-            ...(oauth.jwksUri !== undefined ? { jwksUri: oauth.jwksUri } : {}),
-            subjectClaim: oauth.subjectClaim ?? 'sub',
-          },
-        }
-      : {}),
-    rules,
-  });
+  const rawOAuth = parsed.data.providers.oauth;
+  const issuers = rawOAuth === undefined ? [] : Array.isArray(rawOAuth) ? rawOAuth : [rawOAuth];
+  const oauth = issuers.map((entry) => ({
+    issuer: entry.issuer,
+    resource: entry.resource,
+    ...(entry.audiences !== undefined ? { audiences: entry.audiences } : {}),
+    ...(entry.jwksUri !== undefined ? { jwksUri: entry.jwksUri } : {}),
+    subjectClaim: entry.subjectClaim ?? 'email',
+  }));
+  const resources = new Set(oauth.map((entry) => entry.resource));
+  if (resources.size > 1) return err(invalid('every OAuth issuer must name the same resource URL'));
+  if (new Set(oauth.map((entry) => entry.issuer)).size < oauth.length) {
+    return err(invalid('an OAuth issuer is listed twice'));
+  }
+  return ok({ tailscale: parsed.data.providers.tailscale === true, oauth, rules });
 };
 
 /** What a Principal may do under the Access Policy (D49); a Principal with no rule is refused. */

@@ -153,8 +153,15 @@ describe('createOAuthBearerProvider: rejected tokens', () => {
   const check = async (token: string, config: OAuthResourceConfig = configFor()): Promise<string | undefined> =>
     rejectedReason(await createOAuthBearerProvider({ config, now })(bearer(token)));
 
-  test('wrong iss', async () => {
-    expect(await check(signJwt(issuer.rsa, claims({ iss: 'https://evil.example' })))).toBe('wrong issuer');
+  test('another issuer is not mine, so the next trusted issuer can check it (D52)', async () => {
+    const provider = createOAuthBearerProvider({ config: configFor(), now });
+    const foreign = signJwt(issuer.rsa, claims({ iss: 'https://evil.example' }));
+    expect(await provider(bearer(foreign))).toEqual({ kind: 'not-mine' });
+  });
+
+  test('an extra accepted audience, such as a Google client id (D52)', async () => {
+    const provider = createOAuthBearerProvider({ config: configFor({ audiences: ['client-123'] }), now });
+    expect((await provider(bearer(signJwt(issuer.rsa, claims({ aud: 'client-123' }))))).kind).toBe('authenticated');
   });
 
   test('wrong aud', async () => {
@@ -216,7 +223,7 @@ describe('createOAuthBearerProvider: rejected tokens', () => {
   });
 
   test('reason never includes the token', async () => {
-    const token = signJwt(issuer.rsa, claims({ iss: 'https://evil.example' }));
+    const token = signJwt(issuer.rsa, claims({ aud: 'https://other.example/mcp' }));
     const reason = await check(token);
     expect(reason).toBeDefined();
     expect(reason).not.toContain(token);
@@ -330,10 +337,13 @@ describe('discoveryUrls', () => {
 describe('protectedResourceMetadata and wwwAuthenticateHeader', () => {
   test('RFC 9728 document', () => {
     expect(
-      protectedResourceMetadata({ issuer: 'https://auth.example', resource: RESOURCE, subjectClaim: 'sub' }),
+      protectedResourceMetadata([
+        { issuer: 'https://auth.example', resource: RESOURCE, subjectClaim: 'sub' },
+        { issuer: 'https://accounts.google.com', resource: RESOURCE, subjectClaim: 'email' },
+      ]),
     ).toEqual({
       resource: RESOURCE,
-      authorization_servers: ['https://auth.example'],
+      authorization_servers: ['https://auth.example', 'https://accounts.google.com'],
       bearer_methods_supported: ['header'],
     });
   });

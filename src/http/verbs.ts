@@ -143,3 +143,18 @@ export const validateHttpRequest = (req: HttpRequestMeta, config: HttpAllowlist)
 
   return ok(undefined);
 };
+
+/**
+ * Whether Streamable HTTP may start (D54): with an Access Policy, or with `--no-auth` to serve every caller that
+ * passes the Host/Origin guards; never with neither, and never with both (the flag would be silently ignored).
+ */
+export const httpAccessStartup = (hasAccessPolicy: boolean, noAuth: boolean): Result<'gated' | 'open', string> => {
+  if (hasAccessPolicy && noAuth) {
+    return err('--no-auth was given but an access policy exists: remove one of them');
+  }
+  if (hasAccessPolicy) return ok('gated');
+  if (noAuth) return ok('open');
+  return err(
+    'No access policy found: create access.json (see README, "Who may call it") or start with --no-auth to let every caller in',
+  );
+};

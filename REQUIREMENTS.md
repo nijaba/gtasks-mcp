@@ -331,7 +331,7 @@ for an undecided rule and will change with it.
 
 ### D47. HTTP callers are authenticated by pluggable Auth Providers *(proposed)*
 
-- **Proposed (2026-12-19):** With an Access Policy present, every Streamable HTTP request is passed to the enabled Auth Providers in order. The first to authenticate or reject decides; a rejection is `401` and no later provider is asked. No Principal at all is `401` (with `WWW-Authenticate` when OAuth is on, `D50`); a Principal the policy doesn't name is `403`. Every provider has the same shape, so adding one (a static token, mTLS) touches no other. Without an Access Policy the server behaves as before (`D26`, `D46`). `stdio` and the CLI act as the owner and are not gated.
+- **Proposed (2026-12-19):** With an Access Policy present, every Streamable HTTP request is passed to the enabled Auth Providers in order. The first to authenticate or reject decides; a rejection is `401` and no later provider is asked. No Principal at all is `401` (with `WWW-Authenticate` when OAuth is on, `D50`); a Principal the policy doesn't name is `403`. Every provider has the same shape, so adding one (a static token, mTLS) touches no other. Without an Access Policy, HTTP starts only with `--no-auth` (`D54`). `stdio` and the CLI act as the owner and are not gated.
 
 ### D48. Tailscale identity is trusted only on a unix socket *(proposed)*
 
@@ -343,25 +343,27 @@ for an undecided rule and will change with it.
 
 ### D50. OAuth bearer tokens are checked as an MCP resource server *(proposed)*
 
-- **Proposed (2026-12-19):** When the Access Policy configures an issuer and this server's resource URL, the OAuth Auth Provider accepts `Authorization: Bearer` JWTs signed `RS256` or `ES256` with a key from the issuer's JWKS (from `jwksUri`, else RFC 8414 or OpenID discovery, whose `issuer` must match), with `iss` equal to the issuer, `aud` containing the resource URL, and `exp`, `nbf` and `iat` within 60 s of the clock. The Principal is `oauth:<sub>` (or `<email>`, when it is verified). The server publishes RFC 9728 Protected Resource Metadata at `/.well-known/oauth-protected-resource<resource path>`, unauthenticated, and names it in `WWW-Authenticate`. Issuing tokens is the issuer's job, not this server's.
+- **Proposed (2026-12-19):** When the Access Policy configures an issuer and this server's resource URL, the OAuth Auth Provider accepts `Authorization: Bearer` JWTs signed `RS256` or `ES256` with a key from the issuer's JWKS (from `jwksUri`, else RFC 8414 or OpenID discovery, whose `issuer` must match), with `iss` equal to the issuer, `aud` containing the resource URL (or another audience `D52` allows), and `exp`, `nbf` and `iat` within 60 s of the clock. The Principal is `oauth:<email>`, when it is verified (`D53`), or `oauth:<sub>`. The server publishes RFC 9728 Protected Resource Metadata at `/.well-known/oauth-protected-resource<resource path>`, unauthenticated, and names it in `WWW-Authenticate`. Issuing tokens is the issuer's job, not this server's.
 
 ### D51. One audit line per HTTP tool call *(proposed)*
 
 - **Proposed (2026-12-19):** With an Access Policy, each MCP tool call writes one line to the service log (`stderr`, so the journal): time, provider, subject, tool, Account, granted mode, and `ok`, `error` or `refused`. Never arguments, titles, notes or tokens (`I6`). Values are quoted so a crafted subject cannot add fields.
 
+### D52. Google and Tailscale are the OAuth issuers
+
+- **Decided (2026-12-19):** The Access Policy may trust several issuers at once, the intended ones being Google (`https://accounts.google.com`) and Tailscale's `tsidp`. Each token goes to the issuer its `iss` names and is checked only against that issuer's keys; a token naming none of them is unauthenticated (`D47`). All issuers share one resource URL. An issuer may list extra accepted audiences, because Google's ID tokens carry the OAuth client id in `aud` rather than this server's URL. Resolves U4.
+
+### D53. OAuth callers are named by verified email
+
+- **Decided (2026-12-19):** An OAuth Principal's subject is its `email` claim, refused when `email_verified` is false. An issuer may opt for `sub` instead. Resolves U5.
+
+### D54. A startup flag chooses whether HTTP is open
+
+- **Decided (2026-12-19):** `gtasks-mcp --http` starts gated when an Access Policy exists, and with `--no-auth` serves every caller that passes the Host/Origin guards (`D26`, `D46`). It refuses to start with neither, and with both, so a forgotten flag never leaves the server open. Resolves U6.
+
 ## Undecided Questions
 
-### U4. Which issuer for OAuth?
-
-`D50` checks tokens from any one configured issuer. Candidates: Tailscale's `tsidp` (on the tailnet; unverified whether its access tokens carry our resource URL as `aud` and whether it supports the dynamic client registration MCP clients use), or a hosted provider for claude.ai web and phone. Until decided, OAuth is built and tested against a mock issuer only.
-
-### U5. Should an `email` subject be allowed?
-
-`D50` accepts `subjectClaim: "email"` for readable policies, but an email can be reassigned or changed while `sub` cannot.
-
-### U6. Should HTTP without an Access Policy keep serving everyone?
-
-`D47` keeps the old behavior when `access.json` is absent, so upgrading changes nothing. The safer choice is to refuse to start an HTTP server without one unless a flag says so.
+*(None open.)*
 
 ### Resolved questions
 
@@ -372,3 +374,6 @@ Pointers only, so an old reference to a U# still leads somewhere. The decision s
 | U1 | D20 |
 | U2 | D13 |
 | U3 | D27 |
+| U4 | D52 |
+| U5 | D53 |
+| U6 | D54 |

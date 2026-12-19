@@ -195,6 +195,8 @@ export const createOAuthBearerProvider = (options: OAuthBearerProviderOptions): 
     if (!token.ok) return rejected(token.error);
     const jws = parseJws(token.value);
     if (!jws.ok) return rejected(jws.error);
+    // Several issuers can be trusted side by side (D52): a token naming another issuer is the next provider's.
+    if (claimedIssuer(jws.value.payload) !== config.issuer) return NOT_MINE;
     const jwk = await findKey(jws.value);
     if (!jwk.ok) return rejected(jwk.error);
     const key = keyForAlg(jws.value.header.alg, jwk.value);
@@ -206,10 +208,17 @@ export const createOAuthBearerProvider = (options: OAuthBearerProviderOptions): 
   };
 };
 
+const claimedIssuer = (payload: unknown): string | undefined =>
+  typeof payload === 'object' && payload !== null && 'iss' in payload && typeof payload.iss === 'string'
+    ? payload.iss
+    : undefined;
+
 /** The RFC 9728 document for `/.well-known/oauth-protected-resource` (D50). */
-export const protectedResourceMetadata = (config: OAuthResourceConfig): ProtectedResourceMetadata => ({
-  resource: config.resource,
-  authorization_servers: [config.issuer],
+export const protectedResourceMetadata = (
+  configs: readonly [OAuthResourceConfig, ...OAuthResourceConfig[]],
+): ProtectedResourceMetadata => ({
+  resource: configs[0].resource,
+  authorization_servers: configs.map((config) => config.issuer),
   bearer_methods_supported: ['header'],
 });
 

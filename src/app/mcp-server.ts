@@ -6,6 +6,7 @@ import { type AccountName, DEFAULT_ACCOUNT } from '../auth/nouns.ts';
 import { parseAccountName, parseReadOnlyEnv, resolveAccessPolicyPath } from '../auth/verbs.ts';
 import { validateApiBaseUrl } from '../cli/verbs.ts';
 import { nonLoopbackWarning, parseAllowedList } from '../http/queries.ts';
+import { httpAccessStartup } from '../http/verbs.ts';
 import { readNodeEnv } from '../integrations/env/node.ts';
 import { createNodeFsStore } from '../integrations/fs/store.ts';
 import { createGTasksRestClient } from '../integrations/gtasks/client.ts';
@@ -143,10 +144,10 @@ const loadAccessGate = async (live: {
   if (!policy.ok) return err(`${path}: ${policy.error.message}`);
   const providers: AuthenticateRequest[] = [];
   if (policy.value.tailscale) providers.push(async (request) => authenticateTailscale(request));
-  const oauth = policy.value.oauth;
-  const metadata = oauth !== undefined ? oauthMetadataRoute(oauth) : undefined;
-  if (oauth !== undefined) {
-    providers.push(createOAuthBearerProvider({ config: oauth, now: () => new Date() }));
+  const [firstIssuer, ...otherIssuers] = policy.value.oauth;
+  const metadata = firstIssuer !== undefined ? oauthMetadataRoute(firstIssuer) : undefined;
+  for (const config of policy.value.oauth) {
+    providers.push(createOAuthBearerProvider({ config, now: () => new Date() }));
   }
   if (providers.length === 0) return err(`${path}: no Auth Provider is enabled`);
   const authorize = createAccessGate({
@@ -161,8 +162,8 @@ const loadAccessGate = async (live: {
   });
   return ok({
     authorize,
-    ...(metadata !== undefined && oauth !== undefined
-      ? { resourceMetadata: { path: metadata.path, body: protectedResourceMetadata(oauth) } }
+    ...(metadata !== undefined && firstIssuer !== undefined
+      ? { resourceMetadata: { path: metadata.path, body: protectedResourceMetadata([firstIssuer, ...otherIssuers]) } }
       : {}),
   });
 };
@@ -218,6 +219,11 @@ export const runServerMain = async (argv: readonly string[]): Promise<void> => {
       const gate = await loadAccessGate(live.value);
       if (!gate.ok) {
         process.stderr.write(`${gate.error}\n`);
+        process.exit(1);
+      }
+      const startup = httpAccessStartup(gate.value !== undefined, mode.noAuth === true);
+      if (!startup.ok) {
+        process.stderr.write(`${startup.error}\n`);
         process.exit(1);
       }
       const running = await startStreamableHttpServer({

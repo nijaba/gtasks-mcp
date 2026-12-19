@@ -27,6 +27,7 @@ const POLICY = parseAccessPolicy(
       { provider: 'tailscale', subject: 'nick@github', accounts: { default: 'read-write', work: 'read-only' } },
       { provider: 'tailscale', subject: 'kid@github', accounts: { family: 'read-write' } },
       { provider: 'oauth', subject: 'user-42', accounts: { work: 'read-write' } },
+      { provider: 'oauth', subject: 'kid@example.com', accounts: { family: 'read-write' } },
     ],
   }),
   (name) => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name),
@@ -185,6 +186,55 @@ describe('Two Auth Providers behind one gate (D47, D48, D50)', () => {
       expect(forged.body).not.toContain(token);
     } finally {
       await issuer.close();
+    }
+  });
+});
+
+describe('Two OAuth issuers side by side, callers named by email (D52, D53)', () => {
+  it('sends each token to the issuer it names', async () => {
+    const google = await startMockIssuer();
+    const tsidp = await startMockIssuer();
+    try {
+      const resource = 'https://box.example.ts.net:8443/mcp';
+      const now = (): Date => new Date('2026-12-19T06:00:00.000Z');
+      const providers = [google, tsidp].map((issuer) =>
+        createOAuthBearerProvider({
+          config: { issuer: issuer.issuer, resource, audiences: ['google-client-id'], subjectClaim: 'email' },
+          now,
+        }),
+      );
+      const { socketPath, mocks } = await startGated(providers);
+      const iat = Math.floor(now().getTime() / 1000);
+      const fromTsidp = signJwt(tsidp.ec, {
+        iss: tsidp.issuer,
+        aud: resource,
+        email: 'kid@example.com',
+        email_verified: true,
+        iat,
+        exp: iat + 600,
+      });
+      const created = await post(
+        socketPath,
+        { Authorization: `Bearer ${fromTsidp}` },
+        call('tasklists_create', { title: 'tsidp list' }),
+      );
+      expect(created.body).not.toContain('"isError":true');
+      const family = await mocks.family.listTaskLists({ maxResults: 100 });
+      expect(family.ok && family.value.items.some((l) => l.title === 'tsidp list')).toBe(true);
+
+      const fromGoogle = signJwt(google.rsa, {
+        iss: google.issuer,
+        aud: 'google-client-id',
+        email: 'kid@example.com',
+        email_verified: false,
+        iat,
+        exp: iat + 600,
+      });
+      const unverified = await post(socketPath, { Authorization: `Bearer ${fromGoogle}` }, call('accounts_list', {}));
+      expect(unverified.status).toBe(401);
+    } finally {
+      await google.close();
+      await tsidp.close();
     }
   });
 });
