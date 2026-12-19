@@ -29,7 +29,7 @@ mock mutations in `src/integrations/gtasks/mock.ts`, harness commands `create-ta
 | Function | Rule | Error |
 |---|---|---|
 | `validateCreateTaskRequest(input)` | Defaults `taskListId` to `@default`, trims `title` (`1`–`1,024`), validates `notes` (`≤ 8,192`), normalizes `due` (`D10`), checks non-blank `parent`/`previous` (D21) | `taskListId must not be blank` / `Task title must not be empty` / `Task title must be at most 1024 characters` / `Task notes must be at most 8192 characters` / `Invalid due date ...` / `parent must not be blank` / `previous must not be blank` |
-| `validateUpdateTaskRequest(input)` | Partial `PATCH` without `uri`; `notes`/`due` `null` or `""` clears (`null`); `status: "needsAction"` sets `completed: null`; refuses empty update (D8, D21) | `At least one field (title, notes, due, or status) must be provided to update a task` / field validation errors |
+| `validateUpdateTaskRequest(input)` | Partial `PATCH` without `uri`; `notes`/`due` `null` or `""` clears (`null`); `status: "needsAction"` sets `completed: null`; refuses empty update (D8, D21) | `At least one field (title, notes, due, deadline, or status) must be provided to update a task` / field validation errors |
 | `validateMoveTaskRequest(input)` | Accepts optional `destinationTasklist`, `parent`, `previous`; rejects blank IDs and `parent === taskId` (D22) | `taskListId must not be blank` / `taskId must not be blank` / `destinationTasklist must not be blank` / `parent must not be blank` / `previous must not be blank` / `Cannot move a task under itself as parent` |
 | `validateDeleteTaskRequest(input)` | Defaults `taskListId` to `@default`, rejects blank `taskListId` or `taskId` | `taskListId must not be blank` / `taskId must not be blank` |
 
