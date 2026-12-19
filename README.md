@@ -129,6 +129,19 @@ gtasks tasks create "Ship v2.0" --due 2026-06-01 --notes "Publish npm package"
 gtasks tasks list --json
 ```
 
+### As a long-running service (systemd user unit)
+
+Run the server from a pinned build, not from your git checkout, so switching branches or editing files never changes what is running:
+
+```bash
+scripts/deploy.sh activate main          # builds ~/.local/share/gtasks-mcp/releases/<sha> (production deps only) and points `current` at it
+systemctl --user restart gtasks-mcp
+scripts/deploy.sh status                 # what `current` and `previous` point at
+scripts/deploy.sh rollback && systemctl --user restart gtasks-mcp   # back to the previous release
+```
+
+[`deploy/gtasks-mcp.service`](deploy/gtasks-mcp.service) is a user unit that runs `current` on `127.0.0.1:3100` with the sandboxing settings that work in a user unit (seccomp filter, no new privileges, memory and task limits). Set its `GTASKS_ALLOWED_*` lines to your proxy's name. The endpoint has no authentication of its own: only publish it on a private network you control.
+
 ### With Docker
 
 ```bash

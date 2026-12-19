@@ -1,0 +1,38 @@
+# systemd user unit for gtasks-mcp over Streamable HTTP, behind a local reverse proxy.
+# Install: copy to ~/.config/systemd/user/gtasks-mcp.service, adjust the two GTASKS_ALLOWED_*
+# lines to your proxy's public name, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now gtasks-mcp
+# It runs the release that scripts/deploy.sh points `current` at, never the git checkout.
+[Unit]
+Description=Google Tasks MCP server (Streamable HTTP on 127.0.0.1, published by a local proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/gtasks-mcp/current
+Environment=GTASKS_ALLOWED_HOSTS=proxy.example.ts.net:8443
+Environment=GTASKS_ALLOWED_ORIGINS=https://proxy.example.ts.net:8443
+ExecStart=/usr/bin/node %h/.local/share/gtasks-mcp/current/dist/index.js --http --host 127.0.0.1 --port 3100
+Restart=on-failure
+RestartSec=5
+
+# Hardening that works in a user unit without user namespaces.
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryMax=512M
+TasksMax=64
+# ProtectSystem=, ProtectHome=, PrivateTmp= and PrivateDevices= need unprivileged user
+# namespaces in a user unit. Where AppArmor restricts them (Ubuntu 24.04+:
+# kernel.apparmor_restrict_unprivileged_userns=1) they are silently not applied, or make the
+# unit fail, so they are left out. Check with: systemd-analyze --user security gtasks-mcp
+
+[Install]
+WantedBy=default.target
