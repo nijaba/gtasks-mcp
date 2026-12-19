@@ -60,6 +60,7 @@ const issuerSchema = z
     jwksUri: z.string().url().optional(),
     subjectClaim: z.enum(['sub', 'email']).optional(),
     tokenCheck: z.enum(['jwt', 'google-tokeninfo', 'introspection']).optional(),
+    scopes: z.array(z.string().regex(/^[\x21\x23-\x5b\x5d-\x7e]+$/)).optional(),
     introspectionEndpoint: z.string().url().optional(),
     introspectionClientId: z.string().min(1).optional(),
     introspectionClientSecretFile: z.string().min(1).optional(),
@@ -136,6 +137,7 @@ export const parseAccessPolicy = (
     ...(entry.audiences !== undefined ? { audiences: entry.audiences } : {}),
     ...(entry.jwksUri !== undefined ? { jwksUri: entry.jwksUri } : {}),
     ...(entry.tokenCheck !== undefined ? { tokenCheck: entry.tokenCheck } : {}),
+    ...(entry.scopes !== undefined ? { scopes: entry.scopes } : {}),
     ...(entry.introspectionEndpoint !== undefined ? { introspectionEndpoint: entry.introspectionEndpoint } : {}),
     ...(entry.introspectionClientId !== undefined ? { introspectionClientId: entry.introspectionClientId } : {}),
     ...(entry.introspectionClientSecretFile !== undefined

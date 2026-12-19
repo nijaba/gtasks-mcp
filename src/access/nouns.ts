@@ -75,6 +75,11 @@ export type OAuthResourceConfig = {
   readonly introspectionClientId?: string;
   /** A file holding the matching client secret, kept out of the policy itself (D58). */
   readonly introspectionClientSecretFile?: string;
+  /**
+   * The scopes a client should ask this issuer for (D59), published as `scopes_supported`; `openid email` when the
+   * Principal is named by email, else `openid`.
+   */
+  readonly scopes?: readonly string[];
   /** Refuse an `http:` issuer, resource or key URL (D55). */
   readonly requireHttps?: boolean;
   /** Refuse tokens without `iat` or living longer than this from `iat` to `exp` (D56). */

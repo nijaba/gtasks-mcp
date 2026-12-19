@@ -352,6 +352,7 @@ describe('protectedResourceMetadata and wwwAuthenticateHeader', () => {
       resource: RESOURCE,
       authorization_servers: ['https://auth.example', 'https://accounts.google.com'],
       bearer_methods_supported: ['header'],
+      scopes_supported: ['openid', 'email'],
     });
   });
 

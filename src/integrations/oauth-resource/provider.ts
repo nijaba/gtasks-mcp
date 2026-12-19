@@ -40,6 +40,7 @@ export type ProtectedResourceMetadata = {
   readonly resource: string;
   readonly authorization_servers: readonly string[];
   readonly bearer_methods_supported: readonly 'header'[];
+  readonly scopes_supported: readonly string[];
 };
 
 const serverMetadataSchema = z.object({ issuer: z.string(), jwks_uri: z.url() });
@@ -245,6 +246,14 @@ export const protectedResourceMetadata = (
   resource: configs[0].resource,
   authorization_servers: configs.map((config) => config.issuer),
   bearer_methods_supported: ['header'],
+  // MCP clients ask for these scopes (D59); Google refuses a sign-in that names none.
+  scopes_supported: [
+    ...new Set(
+      configs.flatMap(
+        (config) => config.scopes ?? ((config.subjectClaim ?? 'email') === 'email' ? ['openid', 'email'] : ['openid']),
+      ),
+    ),
+  ],
 });
 
 const quoted = (value: string): string => `"${value.replace(/["\\]/g, '\\$&')}"`;

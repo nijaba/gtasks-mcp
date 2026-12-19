@@ -377,6 +377,10 @@ for an undecided rule and will change with it.
 
 - **Decided (2026-12-19):** Google's and tsidp's access tokens are opaque, so `D50`'s signature check cannot apply to them. An issuer's `tokenCheck` says how its tokens are checked: `jwt` (`D50`, the default); `google-tokeninfo`, which posts `ya29.` tokens to Google's tokeninfo endpoint and needs your OAuth client id in `audiences` (`D52`); or `introspection` (RFC 7662), which posts the token to the issuer's introspection endpoint (configured, or discovered from its metadata), with client credentials when given (the secret read from a file, never from the policy). The answer must be active, carry `exp`, name this server's resource URL or an accepted audience, and give a verified email (`D53`). A JWT-shaped token goes to the JWT issuers, a `ya29.` token to Google, and any other to the one introspecting issuer. A valid answer is remembered for at most five minutes and never past the token's expiry; an unreachable issuer is `503` (`D56`). Tokens always travel in a POST body, never a URL.
 
+### D59. The resource metadata names the scopes to ask for
+
+- **Decided (2026-12-19):** The Protected Resource Metadata (`D50`) lists `scopes_supported`, so an MCP client knows what to ask the issuer for: an issuer's own `scopes`, else `openid email` when Principals are named by email (`D53`), else `openid`. Google refuses a sign-in that asks for no scope.
+
 ## Undecided Questions
 
 *(None open.)*
