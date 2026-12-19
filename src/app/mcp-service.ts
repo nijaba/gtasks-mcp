@@ -66,6 +66,7 @@ import {
   validateGetTaskRequest as validateOneTaskRequest,
   validateSearchTasksRequest,
   validateTaskTreeRequest,
+  validateUndeleteTaskRequest,
   validateUpdateTaskRequest,
 } from '../tasks/verbs.ts';
 
@@ -574,6 +575,20 @@ export const createMcpService = (options: CreateMcpServiceOptions): McpService =
           return okResult([`completed ${done.length} task(s): ${done.map(describeTask).join(', ')}`], {
             tasks: done,
           });
+        }
+        case 'tasks_undelete': {
+          const validated = validateUndeleteTaskRequest(call.args);
+          if (!validated.ok) return errText(validated.error.message);
+          const res = await gtasks.updateTask(validated.value);
+          if (!res.ok) {
+            const mapped = mapTaskApiError(res.error, validated.value.taskId);
+            return errText(
+              mapped.code === 'not_found'
+                ? `${mapped.message}. Google may have purged it, or the task list is wrong.`
+                : mapped.message,
+            );
+          }
+          return okResult([`restored ${describeTask(res.value)}`], { task: res.value });
         }
         case 'tasks_create_many': {
           const listRes = validateTaskTreeRequest({
