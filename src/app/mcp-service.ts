@@ -33,7 +33,7 @@ import {
   validateListTaskListsRequest,
   validateUpdateTaskListRequest,
 } from '../tasklists/verbs.ts';
-import { MAX_SEARCH_SCAN_PAGES, MAX_TASK_TREE_TASKS, type Task, type TaskTreeNode } from '../tasks/nouns.ts';
+import { MAX_SEARCH_SCAN_PAGES, type Task, type TaskTreeNode } from '../tasks/nouns.ts';
 import type {
   ClearTasksPort,
   CreateTaskPort,
@@ -207,7 +207,7 @@ export const createMcpService = (options: CreateMcpServiceOptions): McpService =
       pageToken = page.value.nextPageToken;
     }
     return err(
-      `Task list ${taskListId} has more than ${MAX_TASK_TREE_TASKS} tasks; too many to plan this change safely`,
+      `Task list ${taskListId} has more than ${MAX_SEARCH_SCAN_PAGES} pages of tasks; too many to plan this change safely`,
     );
   };
 
@@ -418,7 +418,8 @@ export const createMcpService = (options: CreateMcpServiceOptions): McpService =
           ): Promise<Result<{ readonly items: readonly Task[]; readonly truncated: boolean }, string>> => {
             const items: Task[] = [];
             let pageToken: string | undefined;
-            for (;;) {
+            // At most MAX_SEARCH_SCAN_PAGES pages, however many tasks they hold, empty ones included (D36).
+            for (let pageIdx = 0; pageIdx < MAX_SEARCH_SCAN_PAGES; pageIdx++) {
               const page = await gtasks.listTasks({
                 taskListId: listId,
                 maxResults: 100,
@@ -431,9 +432,9 @@ export const createMcpService = (options: CreateMcpServiceOptions): McpService =
               if (!page.ok) return err(mapTaskApiError(page.error, listId, 'task-list').message);
               items.push(...page.value.items);
               if (page.value.nextPageToken === undefined) return ok({ items, truncated: false });
-              if (items.length >= MAX_TASK_TREE_TASKS) return ok({ items, truncated: true });
               pageToken = page.value.nextPageToken;
             }
+            return ok({ items, truncated: true });
           };
 
           let lists: readonly TaskList[];
