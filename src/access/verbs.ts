@@ -59,6 +59,10 @@ const issuerSchema = z
     audiences: z.array(z.string().min(1)).optional(),
     jwksUri: z.string().url().optional(),
     subjectClaim: z.enum(['sub', 'email']).optional(),
+    tokenCheck: z.enum(['jwt', 'google-tokeninfo', 'introspection']).optional(),
+    introspectionEndpoint: z.string().url().optional(),
+    introspectionClientId: z.string().min(1).optional(),
+    introspectionClientSecretFile: z.string().min(1).optional(),
   })
   .strict();
 
@@ -131,8 +135,27 @@ export const parseAccessPolicy = (
     resource: entry.resource,
     ...(entry.audiences !== undefined ? { audiences: entry.audiences } : {}),
     ...(entry.jwksUri !== undefined ? { jwksUri: entry.jwksUri } : {}),
+    ...(entry.tokenCheck !== undefined ? { tokenCheck: entry.tokenCheck } : {}),
+    ...(entry.introspectionEndpoint !== undefined ? { introspectionEndpoint: entry.introspectionEndpoint } : {}),
+    ...(entry.introspectionClientId !== undefined ? { introspectionClientId: entry.introspectionClientId } : {}),
+    ...(entry.introspectionClientSecretFile !== undefined
+      ? { introspectionClientSecretFile: entry.introspectionClientSecretFile }
+      : {}),
     subjectClaim: entry.subjectClaim ?? 'email',
   }));
+  const google = oauth.find((entry) => entry.tokenCheck === 'google-tokeninfo' && (entry.audiences ?? []).length === 0);
+  if (google !== undefined) {
+    return err(invalid(`${google.issuer}: google-tokeninfo needs your OAuth client id in "audiences"`));
+  }
+  if (oauth.filter((entry) => entry.tokenCheck === 'introspection').length > 1) {
+    return err(invalid('only one issuer may use introspection: opaque tokens do not say which issuer made them'));
+  }
+  const loneSecret = oauth.find(
+    (entry) => (entry.introspectionClientId === undefined) !== (entry.introspectionClientSecretFile === undefined),
+  );
+  if (loneSecret !== undefined) {
+    return err(invalid(`${loneSecret.issuer}: introspectionClientId and introspectionClientSecretFile go together`));
+  }
   const resources = new Set(oauth.map((entry) => entry.resource));
   if (resources.size > 1) return err(invalid('every OAuth issuer must name the same resource URL'));
   if (new Set(oauth.map((entry) => entry.issuer)).size < oauth.length) {

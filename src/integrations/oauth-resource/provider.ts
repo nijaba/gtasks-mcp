@@ -54,6 +54,9 @@ const rejected = (reason: string): AuthOutcome => ({
   code: UNAVAILABLE_REASONS.has(reason) ? 'unavailable' : 'invalid',
 });
 
+/** Whether a token has the shape of a compact JWS (three base64url parts), which opaque tokens do not. */
+export const looksLikeJws = (token: string): boolean => /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(token);
+
 const isHttps = (url: string): boolean => url.startsWith('https://');
 
 /** Where the issuer's metadata may live: RFC 8414 (path inserted), then OpenID Connect (inserted, then appended). */
@@ -71,10 +74,17 @@ export const discoveryUrls = (issuer: string): readonly string[] => {
   return [...new Set(urls)];
 };
 
-const fetchJson = async (fetchImpl: typeof fetch, url: string): Promise<Result<unknown, string>> => {
+/** Fetches a small JSON document from an issuer (D50); an HTTP error status says `HTTP <n>`, a network one `fetch failed`. */
+export const fetchJson = async (
+  fetchImpl: typeof fetch,
+  url: string,
+  init: { readonly method?: 'GET' | 'POST'; readonly body?: string; readonly headers?: Record<string, string> } = {},
+): Promise<Result<unknown, string>> => {
   try {
     const response = await fetchImpl(url, {
-      headers: { accept: 'application/json' },
+      method: init.method ?? 'GET',
+      headers: { accept: 'application/json', ...(init.headers ?? {}) },
+      ...(init.body !== undefined ? { body: init.body } : {}),
       signal: AbortSignal.timeout(ISSUER_FETCH_TIMEOUT_MS),
     });
     if (!response.ok) {
@@ -92,7 +102,7 @@ const fetchJson = async (fetchImpl: typeof fetch, url: string): Promise<Result<u
 };
 
 /** The Authorization header's bearer token, `undefined` when the header is absent or of another scheme. */
-const bearerToken = (header: string | undefined): Result<string, string> | undefined => {
+export const bearerToken = (header: string | undefined): Result<string, string> | undefined => {
   if (header === undefined) {
     return undefined;
   }
@@ -206,6 +216,8 @@ export const createOAuthBearerProvider = (options: OAuthBearerProviderOptions): 
     const token = bearerToken(request.headers.authorization);
     if (token === undefined) return NOT_MINE;
     if (!token.ok) return rejected(token.error);
+    // An opaque token is for an introspecting provider (D58); only a three-part JWS is this provider's.
+    if (!looksLikeJws(token.value)) return NOT_MINE;
     const jws = parseJws(token.value);
     if (!jws.ok) return rejected(jws.error);
     // Several issuers can be trusted side by side (D52): a token naming another issuer is the next provider's.

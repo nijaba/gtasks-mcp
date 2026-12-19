@@ -80,8 +80,13 @@ describe('createOAuthBearerProvider: which requests are its own', () => {
     expect(issuer.jwksRequests() + issuer.discoveryRequests()).toBe(before);
   });
 
-  test('garbage token → rejected', async () => {
-    expect(rejectedReason(await provider()(bearer('not.a.jwt!')))).toBe('malformed token');
+  test('a token not shaped like a JWT is not mine: an introspecting provider may own it (D58)', async () => {
+    expect(await provider()(bearer('not.a.jwt!'))).toEqual({ kind: 'not-mine' });
+    expect(await provider()(bearer('ya29.opaque-google-token'))).toEqual({ kind: 'not-mine' });
+  });
+
+  test('a JWT-shaped token that does not parse → rejected', async () => {
+    expect(rejectedReason(await provider()(bearer('abc.def.ghi')))).toBe('malformed token');
   });
 });
 

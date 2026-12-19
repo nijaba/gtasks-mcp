@@ -63,6 +63,18 @@ export type OAuthResourceConfig = {
   readonly audiences?: readonly string[];
   /** Where the issuer publishes its signing keys; discovered from the issuer when left out. */
   readonly jwksUri?: string;
+  /**
+   * How this issuer's access tokens are checked (D58): `jwt` (default) verifies a signed JWT against the issuer's
+   * keys; `google-tokeninfo` asks Google about an opaque Google access token; `introspection` asks the issuer's
+   * RFC 7662 introspection endpoint (tsidp).
+   */
+  readonly tokenCheck?: 'jwt' | 'google-tokeninfo' | 'introspection';
+  /** The RFC 7662 endpoint; discovered from the issuer's metadata when left out (D58). */
+  readonly introspectionEndpoint?: string;
+  /** Client credentials sent to the introspection endpoint, when it requires them (D58). */
+  readonly introspectionClientId?: string;
+  /** A file holding the matching client secret, kept out of the policy itself (D58). */
+  readonly introspectionClientSecretFile?: string;
   /** Refuse an `http:` issuer, resource or key URL (D55). */
   readonly requireHttps?: boolean;
   /** Refuse tokens without `iat` or living longer than this from `iat` to `exp` (D56). */

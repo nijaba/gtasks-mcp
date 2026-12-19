@@ -159,3 +159,19 @@ describe('Rate limit (D57)', () => {
     });
   });
 });
+
+describe('Opaque-token issuers in the policy (D58)', () => {
+  it('needs a client id for Google, one introspecting issuer at most, and paired introspection credentials', () => {
+    const parse = (oauth: unknown): string => {
+      const r = parseAccessPolicy(JSON.stringify({ providers: { oauth }, principals: [] }), isAccountName);
+      return r.ok ? 'ok' : r.error.message;
+    };
+    const g = { issuer: 'https://accounts.google.com', resource: 'https://a/mcp', tokenCheck: 'google-tokeninfo' };
+    expect(parse(g)).toContain('google-tokeninfo needs your OAuth client id');
+    expect(parse({ ...g, audiences: ['cid'] })).toBe('ok');
+    const t = { issuer: 'https://idp', resource: 'https://a/mcp', tokenCheck: 'introspection' };
+    expect(parse([t, { ...t, issuer: 'https://idp2' }])).toContain('only one issuer may use introspection');
+    expect(parse({ ...t, introspectionClientId: 'x' })).toContain('go together');
+    expect(parse({ ...t, introspectionClientId: 'x', introspectionClientSecretFile: '/s' })).toBe('ok');
+  });
+});

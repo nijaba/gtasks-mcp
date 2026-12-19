@@ -373,6 +373,10 @@ for an undecided rule and will change with it.
 
 - **Decided (2026-12-19), values proposed:** With an Access Policy, each client address may make 300 requests a minute before authentication, and each Principal 120 a minute after it; past either, `429` with `Retry-After`. The client address is `X-Forwarded-For` on the socket (set by the proxy), else the listener. A request body over 1 MiB is `413`, before it is read; under `--public` a body of unstated length is `411`.
 
+### D58. Opaque access tokens are checked by asking their issuer
+
+- **Decided (2026-12-19):** Google's and tsidp's access tokens are opaque, so `D50`'s signature check cannot apply to them. An issuer's `tokenCheck` says how its tokens are checked: `jwt` (`D50`, the default); `google-tokeninfo`, which posts `ya29.` tokens to Google's tokeninfo endpoint and needs your OAuth client id in `audiences` (`D52`); or `introspection` (RFC 7662), which posts the token to the issuer's introspection endpoint (configured, or discovered from its metadata), with client credentials when given (the secret read from a file, never from the policy). The answer must be active, carry `exp`, name this server's resource URL or an accepted audience, and give a verified email (`D53`). A JWT-shaped token goes to the JWT issuers, a `ya29.` token to Google, and any other to the one introspecting issuer. A valid answer is remembered for at most five minutes and never past the token's expiry; an unreachable issuer is `503` (`D56`). Tokens always travel in a POST body, never a URL.
+
 ## Undecided Questions
 
 *(None open.)*

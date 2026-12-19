@@ -355,7 +355,8 @@ const spawnHttpDistServer = async (
     [distIndexPath, '--http', '--no-auth', '--host', '127.0.0.1', '--port', String(port)],
     {
       cwd: process.cwd(),
-      env,
+      // --no-auth refuses to start beside an access policy (D54): keep the user's own policy out of this run.
+      env: { ...env, GTASKS_ACCESS_FILE: `${process.cwd()}/.no-access-policy-for-replay.json` },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );

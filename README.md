@@ -157,7 +157,8 @@ body length. Every gated server limits each address to 300 requests a minute and
 bodies over 1 MiB (D55–D57).
 
 `oauth` may list several issuers, such as Google and Tailscale's `tsidp`. Each token goes to the issuer it names.
-Callers are named by verified email unless `"subjectClaim": "sub"`. Google's ID tokens carry your OAuth client id
+Callers are named by verified email unless `"subjectClaim": "sub"`. Google's and tsidp's access tokens are opaque: set `"tokenCheck": "google-tokeninfo"` (Google) or
+`"introspection"` (tsidp, RFC 7662) on that issuer and the server asks the issuer about each token (D58). Google's ID tokens carry your OAuth client id
 rather than this server's URL, so list it in `"audiences"`.
 
 ### As a local CLI (`gtasks`)

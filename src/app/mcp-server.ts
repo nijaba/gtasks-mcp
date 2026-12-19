@@ -20,6 +20,7 @@ import { startStreamableHttpServer } from '../integrations/mcp/http.ts';
 import { createGTasksMcpServer } from '../integrations/mcp/server.ts';
 import { createGoogleOAuthAdapter } from '../integrations/oauth/client.ts';
 import { createAuthRuntime } from '../integrations/oauth/runtime.ts';
+import { createGoogleTokeninfoProvider, createIntrospectionProvider } from '../integrations/oauth-resource/opaque.ts';
 import {
   createOAuthBearerProvider,
   protectedResourceMetadata,
@@ -154,7 +155,12 @@ const loadAccessGate = async (
     const allowed = allowPublicStartup({
       hasAccessPolicy: policy !== undefined,
       noAuth: mode.noAuth,
-      oauthUrls: (policy?.value.oauth ?? []).flatMap((c) => [c.issuer, c.resource, ...(c.jwksUri ? [c.jwksUri] : [])]),
+      oauthUrls: (policy?.value.oauth ?? []).flatMap((c) => [
+        c.issuer,
+        c.resource,
+        ...(c.jwksUri ? [c.jwksUri] : []),
+        ...(c.introspectionEndpoint ? [c.introspectionEndpoint] : []),
+      ]),
       listensOnSocket: mode.socket,
       host: mode.host,
     });
@@ -176,8 +182,27 @@ const loadAccessGate = async (
     : policy.value.oauth;
   const [firstIssuer, ...otherIssuers] = issuers;
   const metadata = firstIssuer !== undefined ? oauthMetadataRoute(firstIssuer) : undefined;
-  for (const config of issuers) {
-    providers.push(createOAuthBearerProvider({ config, now: () => new Date() }));
+  // JWT issuers first (each claims only tokens naming it), then Google's `ya29.` tokens, then introspection, which
+  // claims every other opaque token (D58).
+  const now = (): Date => new Date();
+  for (const config of issuers.filter((c) => (c.tokenCheck ?? 'jwt') === 'jwt')) {
+    providers.push(createOAuthBearerProvider({ config, now }));
+  }
+  for (const config of issuers.filter((c) => c.tokenCheck === 'google-tokeninfo')) {
+    providers.push(createGoogleTokeninfoProvider({ config, now }));
+  }
+  for (const config of issuers.filter((c) => c.tokenCheck === 'introspection')) {
+    let clientSecret: string | undefined;
+    if (config.introspectionClientSecretFile !== undefined) {
+      const secret = await createNodeFsStore().readFile(config.introspectionClientSecretFile);
+      if (!secret.ok || secret.value === undefined || secret.value.trim().length === 0) {
+        return err(`${path}: cannot read introspectionClientSecretFile for ${config.issuer}`);
+      }
+      clientSecret = secret.value.trim();
+    }
+    providers.push(
+      createIntrospectionProvider({ config, now, ...(clientSecret !== undefined ? { clientSecret } : {}) }),
+    );
   }
   if (providers.length === 0) return err(`${path}: no Auth Provider is enabled`);
   const authorize = createAccessGate({
