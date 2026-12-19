@@ -57,6 +57,10 @@ noun marked *(derived)* is computed from others, never stored, and its entry say
 - **Indent** / **Outdent:** make a top-level Task the last subtask of the open top-level Task above it / make a subtask a top-level Task right after its parent; Google Tasks nests one level (D37).
 - **Account:** a name for one signed-in Google account's OAuth Credentials; `default` is the original credentials file (D43).
 - **Undelete:** restore a deleted Task that Google Tasks has not yet purged (D42).
+- **Auth Provider** *(proposed)*: one way of telling who sent an HTTP request (Tailscale identity, an OAuth bearer token, later others); it names a Principal, has nothing to say, or rejects the request (D47).
+- **Principal** *(proposed)*: someone an Auth Provider has authenticated, named by the provider and a subject stable within it (a Tailscale login, an OAuth `sub`) (D47).
+- **Access Policy** *(proposed)*: the owner's file saying which Auth Providers are on and, for each Principal, which Accounts it may use and in which mode (D49).
+- **Grant** *(proposed)*: what the Access Policy allows one Principal: its Accounts, each `read-only` or `read-write`, and the one used when a call names none (D49).
 - **Task Outline:** text giving several Tasks to create in order, one title per line, an indented line being a subtask of the line above it (D40).
 - **Page:** a bounded slice of Task Lists, Tasks, or Task Resources paired with an optional opaque next-page cursor (D2, D7, D9).
 - **Structured Content:** the JSON object a successful MCP tool call returns beside its text (`structuredContent`), whose shape each tool declares in its `outputSchema`: Task Lists and Tasks as their nouns' fields, plus the page token or search flags the text shows (D34).
@@ -133,6 +137,7 @@ for an undecided rule and will change with it.
 | I4 | The `@default` Task List can never be deleted; attempting to delete it is refused before calling Google Tasks API. | D2, D8 | Decided |
 | I5 | In Streamable HTTP mode (`--http`), incoming requests with a disallowed `Host` or `Origin` header are rejected (`403`) to prevent localhost DNS rebinding, and unknown paths (including legacy `/sse`) return `404`. | D1, D12 | Decided |
 | I6 | OAuth secrets (`clientSecret`, `accessToken`, `refreshToken`, `Authorization` bearer tokens) are never leaked into error messages, CLI `stderr`/`stdout`, MCP tool results, or harness output. | D6, D12 | Decided |
+| I7 | Over Streamable HTTP with an Access Policy, a request reaches Google Tasks API only for a Principal the policy names, only as one of its Grant's Accounts, and never above that Account's granted mode; Tailscale identity headers are trusted only on the unix socket. | D48, D49 | Proposed |
 
 ## Not Yet in Scope
 
@@ -324,9 +329,39 @@ for an undecided rule and will change with it.
 
 - **Decided (2026-12-18):** A server bound to loopback behind a local reverse proxy (such as `tailscale serve`) receives the proxy's own `Host`. On a loopback bind, `GTASKS_ALLOWED_HOSTS` and `GTASKS_ALLOWED_ORIGINS` add to the loopback `Host`/`Origin` values `D26` accepts, rather than replacing them, so the proxy's hostname is accepted without widening the bind address. Entries match as they do on a non-loopback bind: a `Host` entry without a port matches that hostname on any port, one with a port matches exactly; an `Origin` entry matches its exact `scheme://host[:port]`. With neither variable set, a loopback bind accepts only loopback values (`I5`).
 
+### D47. HTTP callers are authenticated by pluggable Auth Providers *(proposed)*
+
+- **Proposed (2026-12-19):** With an Access Policy present, every Streamable HTTP request is passed to the enabled Auth Providers in order. The first to authenticate or reject decides; a rejection is `401` and no later provider is asked. No Principal at all is `401` (with `WWW-Authenticate` when OAuth is on, `D50`); a Principal the policy doesn't name is `403`. Every provider has the same shape, so adding one (a static token, mTLS) touches no other. Without an Access Policy the server behaves as before (`D26`, `D46`). `stdio` and the CLI act as the owner and are not gated.
+
+### D48. Tailscale identity is trusted only on a unix socket *(proposed)*
+
+- **Proposed (2026-12-19):** `--socket <path>` serves Streamable HTTP on a unix socket instead of TCP: its folder is created `0700`, the socket `0600`. `tailscale serve` proxies to it (`tailscale serve --https=8443 unix:<path>`, supported by the installed 1.106) and adds `Tailscale-User-Login` and `Tailscale-User-Name`. The Tailscale Auth Provider names the Principal `tailscale:<login>` from them, only on the socket: on TCP any local process could forge them, so a request carrying them there is rejected. Tagged devices carry no user headers and so are never a Tailscale Principal.
+
+### D49. Each Principal is granted one or more Accounts *(proposed)*
+
+- **Proposed (2026-12-19):** The Access Policy (`GTASKS_ACCESS_FILE`, or `access.json` beside the credentials) lists Principals by provider and subject, each with its Accounts (`D43`) as `read-only` or `read-write`, and an optional default (else the first). A call's `account` must be one of the caller's; without one it acts as the caller's default. `accounts_list` shows only the caller's Accounts that are signed in. The effective Access Mode is the lowest of the server's (`D30`), the Grant's, and the stored credentials' scope. A malformed policy, a Principal listed twice, or a default outside its Accounts stops the server at startup.
+
+### D50. OAuth bearer tokens are checked as an MCP resource server *(proposed)*
+
+- **Proposed (2026-12-19):** When the Access Policy configures an issuer and this server's resource URL, the OAuth Auth Provider accepts `Authorization: Bearer` JWTs signed `RS256` or `ES256` with a key from the issuer's JWKS (from `jwksUri`, else RFC 8414 or OpenID discovery, whose `issuer` must match), with `iss` equal to the issuer, `aud` containing the resource URL, and `exp`, `nbf` and `iat` within 60 s of the clock. The Principal is `oauth:<sub>` (or `<email>`, when it is verified). The server publishes RFC 9728 Protected Resource Metadata at `/.well-known/oauth-protected-resource<resource path>`, unauthenticated, and names it in `WWW-Authenticate`. Issuing tokens is the issuer's job, not this server's.
+
+### D51. One audit line per HTTP tool call *(proposed)*
+
+- **Proposed (2026-12-19):** With an Access Policy, each MCP tool call writes one line to the service log (`stderr`, so the journal): time, provider, subject, tool, Account, granted mode, and `ok`, `error` or `refused`. Never arguments, titles, notes or tokens (`I6`). Values are quoted so a crafted subject cannot add fields.
+
 ## Undecided Questions
 
-*(None — all open questions have been resolved.)*
+### U4. Which issuer for OAuth?
+
+`D50` checks tokens from any one configured issuer. Candidates: Tailscale's `tsidp` (on the tailnet; unverified whether its access tokens carry our resource URL as `aud` and whether it supports the dynamic client registration MCP clients use), or a hosted provider for claude.ai web and phone. Until decided, OAuth is built and tested against a mock issuer only.
+
+### U5. Should an `email` subject be allowed?
+
+`D50` accepts `subjectClaim: "email"` for readable policies, but an email can be reassigned or changed while `sub` cannot.
+
+### U6. Should HTTP without an Access Policy keep serving everyone?
+
+`D47` keeps the old behavior when `access.json` is absent, so upgrading changes nothing. The safer choice is to refuse to start an HTTP server without one unless a flag says so.
 
 ### Resolved questions
 

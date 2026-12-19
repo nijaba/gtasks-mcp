@@ -119,6 +119,34 @@ Connect with MCP Inspector:
 npx @modelcontextprotocol/inspector --url http://127.0.0.1:3000/mcp
 ```
 
+### Who may call it: Tailscale identity, OAuth, and their Google accounts *(proposed, D47–D51)*
+
+Put an access policy at `~/.config/gtasks-mcp/access.json` (or point `GTASKS_ACCESS_FILE` at one) and the HTTP
+server asks every request who sent it, then lets that person use only the Google accounts listed for them:
+
+```json
+{
+  "providers": {
+    "tailscale": true,
+    "oauth": { "issuer": "https://idp.example.com", "resource": "https://box.example.ts.net:8443/mcp" }
+  },
+  "principals": [
+    { "provider": "tailscale", "subject": "you@github", "accounts": { "default": "read-write", "work": "read-only" } },
+    { "provider": "oauth", "subject": "user-42", "accounts": { "work": "read-write" } }
+  ]
+}
+```
+
+Tailscale identity is only trusted over a unix socket, so serve it like this:
+
+```bash
+gtasks-mcp --http --socket "$XDG_RUNTIME_DIR/gtasks-mcp/mcp.sock"
+tailscale serve --bg --https=8443 "unix:$XDG_RUNTIME_DIR/gtasks-mcp/mcp.sock"
+```
+
+A request with no accepted identity gets `401`, someone not in the policy `403`. Each tool call logs one `audit` line
+(who, tool, account, outcome; never task content). Without `access.json` the server behaves as before.
+
 ### As a local CLI (`gtasks`)
 
 ```bash

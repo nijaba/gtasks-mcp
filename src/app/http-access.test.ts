@@ -7,6 +7,8 @@ import type { AuthenticateRequest } from '../access/ports.ts';
 import { authenticateTailscale, parseAccessPolicy } from '../access/verbs.ts';
 import { createGTasksMock } from '../integrations/gtasks/mock.ts';
 import { type RunningHttpMcpServer, startStreamableHttpServer } from '../integrations/mcp/http.ts';
+import { signJwt, startMockIssuer } from '../integrations/oauth-resource/mock.ts';
+import { createOAuthBearerProvider } from '../integrations/oauth-resource/provider.ts';
 import { ok } from '../shared/types.ts';
 import { createAccessGate } from './http-access.ts';
 import { createMcpService } from './mcp-service.ts';
@@ -24,6 +26,7 @@ const POLICY = parseAccessPolicy(
     principals: [
       { provider: 'tailscale', subject: 'nick@github', accounts: { default: 'read-write', work: 'read-only' } },
       { provider: 'tailscale', subject: 'kid@github', accounts: { family: 'read-write' } },
+      { provider: 'oauth', subject: 'user-42', accounts: { work: 'read-write' } },
     ],
   }),
   (name) => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name),
@@ -148,5 +151,40 @@ describe('HTTP access gate over the unix socket (D47, D48, D49, D51)', () => {
     const defaultLists = await mocks.default.listTaskLists({ maxResults: 100 });
     expect(familyLists.ok && familyLists.value.items.some((l) => l.title === 'Kid list')).toBe(true);
     expect(defaultLists.ok && defaultLists.value.items.some((l) => l.title === 'Kid list')).toBe(false);
+  });
+});
+
+describe('Two Auth Providers behind one gate (D47, D48, D50)', () => {
+  it('serves a Tailscale user and an OAuth user each with their own accounts, and refuses a bad token', async () => {
+    const issuer = await startMockIssuer();
+    try {
+      const resource = 'https://box.example.ts.net:8443/mcp';
+      const oauth = createOAuthBearerProvider({
+        config: { issuer: issuer.issuer, resource, subjectClaim: 'sub' },
+        now: () => new Date('2026-12-19T06:00:00.000Z'),
+      });
+      const { socketPath, audit, mocks } = await startGated([async (r) => authenticateTailscale(r), oauth]);
+      const iat = Math.floor(Date.parse('2026-12-19T06:00:00.000Z') / 1000);
+      const token = signJwt(issuer.rsa, { iss: issuer.issuer, aud: resource, sub: 'user-42', iat, exp: iat + 600 });
+
+      const viaOAuth = await post(
+        socketPath,
+        { Authorization: `Bearer ${token}` },
+        call('tasklists_create', { title: 'OAuth list' }),
+      );
+      expect(viaOAuth.body).not.toContain('"isError":true');
+      const work = await mocks.work.listTaskLists({ maxResults: 100 });
+      expect(work.ok && work.value.items.some((l) => l.title === 'OAuth list')).toBe(true);
+      expect(audit.at(-1)).toContain('provider=oauth subject="user-42" tool="tasklists_create" account="work"');
+
+      const viaTailscale = await post(socketPath, nick, call('accounts_list', {}));
+      expect(viaTailscale.status).toBe(200);
+
+      const forged = await post(socketPath, { Authorization: `Bearer ${token}x` }, call('accounts_list', {}));
+      expect(forged.status).toBe(401);
+      expect(forged.body).not.toContain(token);
+    } finally {
+      await issuer.close();
+    }
   });
 });

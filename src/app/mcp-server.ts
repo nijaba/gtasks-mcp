@@ -14,6 +14,11 @@ import { startStreamableHttpServer } from '../integrations/mcp/http.ts';
 import { createGTasksMcpServer } from '../integrations/mcp/server.ts';
 import { createGoogleOAuthAdapter } from '../integrations/oauth/client.ts';
 import { createAuthRuntime } from '../integrations/oauth/runtime.ts';
+import {
+  createOAuthBearerProvider,
+  protectedResourceMetadata,
+  wwwAuthenticateHeader,
+} from '../integrations/oauth-resource/provider.ts';
 import type { McpService } from '../mcp/ports.ts';
 import { err, ok, type Result } from '../shared/types.ts';
 import { type AccessGateDeps, createAccessGate } from './http-access.ts';
@@ -116,14 +121,20 @@ export const createLiveMcpService = (
  * Builds the HTTP access gate from the Access Policy file (D47-D50), or nothing when there is no file: the server
  * then serves every request that passes the Host/Origin guards, as before (D26).
  */
-const loadAccessGate = async (
-  live: {
-    readonly readOnly: boolean;
-    readonly serviceFor: AccessGateDeps['serviceFor'];
-    readonly storedAccounts: AccessGateDeps['storedAccounts'];
-  },
-  createOAuthProvider: ((config: OAuthResourceConfig) => AuthenticateRequest) | undefined,
-): Promise<Result<ReturnType<typeof createAccessGate> | undefined, string>> => {
+const loadAccessGate = async (live: {
+  readonly readOnly: boolean;
+  readonly serviceFor: AccessGateDeps['serviceFor'];
+  readonly storedAccounts: AccessGateDeps['storedAccounts'];
+}): Promise<
+  Result<
+    | {
+        readonly authorize: ReturnType<typeof createAccessGate>;
+        readonly resourceMetadata?: { readonly path: string; readonly body: unknown };
+      }
+    | undefined,
+    string
+  >
+> => {
   const path = resolveAccessPolicyPath(readNodeEnv());
   const raw = await createNodeFsStore().readFile(path);
   if (!raw.ok) return err(raw.error);
@@ -132,22 +143,39 @@ const loadAccessGate = async (
   if (!policy.ok) return err(`${path}: ${policy.error.message}`);
   const providers: AuthenticateRequest[] = [];
   if (policy.value.tailscale) providers.push(async (request) => authenticateTailscale(request));
-  if (policy.value.oauth !== undefined) {
-    if (createOAuthProvider === undefined) return err(`${path}: OAuth is configured but not available in this build`);
-    providers.push(createOAuthProvider(policy.value.oauth));
+  const oauth = policy.value.oauth;
+  const metadata = oauth !== undefined ? oauthMetadataRoute(oauth) : undefined;
+  if (oauth !== undefined) {
+    providers.push(createOAuthBearerProvider({ config: oauth, now: () => new Date() }));
   }
   if (providers.length === 0) return err(`${path}: no Auth Provider is enabled`);
-  return ok(
-    createAccessGate({
-      policy: policy.value,
-      providers,
-      serviceFor: live.serviceFor,
-      storedAccounts: live.storedAccounts,
-      serverReadOnly: live.readOnly,
-      audit: (line) => process.stderr.write(`${line}\n`),
-      now: () => new Date(),
-    }),
-  );
+  const authorize = createAccessGate({
+    policy: policy.value,
+    providers,
+    ...(metadata !== undefined ? { wwwAuthenticate: wwwAuthenticateHeader(metadata.url) } : {}),
+    serviceFor: live.serviceFor,
+    storedAccounts: live.storedAccounts,
+    serverReadOnly: live.readOnly,
+    audit: (line) => process.stderr.write(`${line}\n`),
+    now: () => new Date(),
+  });
+  return ok({
+    authorize,
+    ...(metadata !== undefined && oauth !== undefined
+      ? { resourceMetadata: { path: metadata.path, body: protectedResourceMetadata(oauth) } }
+      : {}),
+  });
+};
+
+/**
+ * Where the Protected Resource Metadata is served (D50, RFC 9728 §3.1): the well-known prefix inserted before the
+ * resource URL's path, so `https://h/mcp` publishes at `https://h/.well-known/oauth-protected-resource/mcp`.
+ */
+const oauthMetadataRoute = (config: OAuthResourceConfig): { readonly path: string; readonly url: string } => {
+  const resource = new URL(config.resource);
+  const suffix = resource.pathname === '/' ? '' : resource.pathname;
+  const path = `/.well-known/oauth-protected-resource${suffix}`;
+  return { path, url: `${resource.origin}${path}` };
 };
 
 export const startStdioServer = async (options: { readonly readOnly?: boolean } = {}): Promise<void> => {
@@ -187,7 +215,7 @@ export const runServerMain = async (argv: readonly string[]): Promise<void> => {
       }
       const allowedHosts = parseAllowedList(process.env.GTASKS_ALLOWED_HOSTS);
       const allowedOrigins = parseAllowedList(process.env.GTASKS_ALLOWED_ORIGINS);
-      const gate = await loadAccessGate(live.value, undefined);
+      const gate = await loadAccessGate(live.value);
       if (!gate.ok) {
         process.stderr.write(`${gate.error}\n`);
         process.exit(1);
@@ -197,7 +225,8 @@ export const runServerMain = async (argv: readonly string[]): Promise<void> => {
         host: mode.host,
         port: mode.port,
         ...(mode.socket !== undefined ? { socketPath: mode.socket } : {}),
-        ...(gate.value !== undefined ? { authorize: gate.value } : {}),
+        ...(gate.value !== undefined ? { authorize: gate.value.authorize } : {}),
+        ...(gate.value?.resourceMetadata !== undefined ? { resourceMetadata: gate.value.resourceMetadata } : {}),
         ...(live.value.readOnly ? { readOnly: true } : {}),
         ...(allowedHosts.length > 0 ? { allowedHosts } : {}),
         ...(allowedOrigins.length > 0 ? { allowedOrigins } : {}),
