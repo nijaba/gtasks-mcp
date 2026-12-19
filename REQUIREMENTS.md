@@ -231,7 +231,7 @@ for an undecided rule and will change with it.
 
 ### D22. `move task` and `allLists` combination rules
 
-- **Decided (2026-12-01):** `move task` accepts any combination of optional `destinationTasklist`, `parent`, and `previous` (omitting all moves the task to the top-level first position), locally refusing blank IDs and self-parenting (`parent === taskId`), while mapping Google Tasks API nesting/recurrence rejections (`400`) to typed errors (D19). On `list tasks`, combining `allLists: true` with an explicit `taskListId` or `pageToken` is refused locally.
+- **Decided (2026-12-01):** `move task` accepts any combination of optional `destinationTasklist`, `parent`, and `previous` (omitting all moves the task to the top-level first position), locally refusing blank IDs and self-parenting (`parent === taskId`), while mapping Google Tasks API nesting/recurrence rejections (`400`) to typed errors (D19). On `list tasks`, combining `allLists: true` with an explicit `taskListId` is refused locally; how `allLists: true` pages is D61.
 
 ### D23. Lazy MCP credential resolution on tool and resource calls
 
@@ -391,6 +391,14 @@ for an undecided rule and will change with it.
   - the rate-limit and token tables keep at most a fixed number of entries, dropping the oldest;
   - Google must state that the email is verified (`email_verified`), not merely leave it out;
   - each refused request is logged (time, status, address, reason; never a credential), at most 30 lines a minute plus a count of the rest.
+
+### D61. Every read says when it stopped before the end
+
+- **Proposed (2026-12-19):** No read stops silently.
+  - `list tasks` with `allLists: true` pages like a single list. It reads the lists in order, each through its own pages, up to `maxResults`, and returns a `nextPageToken` whenever any task is left unread. Paging on until there is none reads every task of every list once.
+  - That token is opaque. It carries the Task List to go on in, that list's own page token, and a key of the filters. It is accepted only back with `allLists: true` and the same filters (`maxResults` may change). A single-list token is refused with `allLists: true`, and an all-lists token without it. If the Task List it points to is gone, the read is refused, so the caller starts again.
+  - `search tasks` reports `truncated` whenever it stopped with tasks left unsearched, and says why (`stoppedBy`). That is either the per-list scan cap (D20) or `maxResults` matches found while tasks or lists were left unread. It says so in the text too.
+  - `tasks_tree` keeps its per-list `truncated` (D36).
 
 ## Undecided Questions
 

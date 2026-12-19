@@ -90,7 +90,15 @@ const OUTPUT_SCHEMAS: Readonly<Record<McpToolName, McpToolOutputSchema>> = {
     properties: {
       query: STR,
       tasks: { type: 'array', items: TASK_SCHEMA },
-      truncated: { type: 'boolean', description: 'True when the per-list scan cap stopped the search early.' },
+      truncated: {
+        type: 'boolean',
+        description: 'True when the search stopped before reading every task; tasks were left unsearched.',
+      },
+      stoppedBy: {
+        type: 'string',
+        enum: ['scan-cap', 'max-results'],
+        description: 'When truncated: the per-list scan cap, or maxResults matches found with tasks left unread.',
+      },
     },
     required: ['query', 'tasks', 'truncated'],
   },
@@ -285,7 +293,7 @@ const BASE_TOOL_CATALOG: readonly Omit<McpToolDefinition, 'outputSchema'>[] = [
   {
     name: 'tasks_list',
     description:
-      'List Google Tasks in @default (or a specific list, or allLists=true). Hides completed tasks by default (maxResults=20).',
+      'List Google Tasks in @default (or a specific list, or allLists=true). Hides completed tasks by default (maxResults=20). Pages: while nextPageToken is present, more tasks are left; pass it back as pageToken with the same arguments.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -295,7 +303,8 @@ const BASE_TOOL_CATALOG: readonly Omit<McpToolDefinition, 'outputSchema'>[] = [
         },
         allLists: {
           type: 'boolean',
-          description: 'Set true to list tasks across all task lists. Cannot combine with taskListId or pageToken.',
+          description:
+            'Set true to list tasks across all task lists, list by list. Pages like a single list: follow nextPageToken to read every task. Cannot combine with taskListId.',
         },
         includeCompleted: {
           type: 'boolean',
@@ -317,7 +326,7 @@ const BASE_TOOL_CATALOG: readonly Omit<McpToolDefinition, 'outputSchema'>[] = [
         },
         pageToken: {
           type: 'string',
-          description: 'Opaque page token from a previous tasks_list call.',
+          description: 'Opaque nextPageToken from a previous tasks_list call with the same arguments.',
         },
         dueMin: {
           type: 'string',
