@@ -17,6 +17,34 @@ export type AccessRefusal = {
 
 /** How many request windows are kept before expired ones are dropped, so the table cannot grow without bound. */
 const MAX_TRACKED_KEYS = 10_000;
+/** Refused credentials an address may send per minute before it is refused without checking (D60). */
+export const MAX_BAD_CREDENTIALS_PER_MINUTE = 10;
+/** At most this many refused-request log lines a minute; the rest are counted and summed up (D60). */
+export const MAX_REFUSAL_LOG_LINES_PER_MINUTE = 30;
+
+/** Stores `value` under `key`, dropping the oldest entries past `max`, so a table never grows without bound. */
+const rememberBounded = <V>(table: Map<string, V>, key: string, value: V, max: number): void => {
+  table.delete(key);
+  table.set(key, value);
+  while (table.size > max) {
+    const oldest = table.keys().next();
+    if (oldest.done === true) break;
+    table.delete(oldest.value);
+  }
+};
+
+/** The first four groups of an IPv6 address, `::` expanded (D60). */
+const ipv6Prefix64 = (address: string): string => {
+  const bare = address.replace(/^\[|\]$/g, '').split('%')[0] ?? '';
+  const [head = '', tail] = bare.split('::');
+  const headGroups = head.length > 0 ? head.split(':') : [];
+  const tailGroups = tail !== undefined && tail.length > 0 ? tail.split(':') : [];
+  const missing = tail !== undefined ? Math.max(0, 8 - headGroups.length - tailGroups.length) : 0;
+  return [...headGroups, ...Array.from({ length: missing }, () => '0'), ...tailGroups]
+    .slice(0, 4)
+    .map((group) => group.toLowerCase().replace(/^0+(?=.)/, ''))
+    .join(':');
+};
 
 /** What an allowed request gets: a service acting for its Principal, and whether every Account it may use is read-only. */
 export type AccessGranted = {
@@ -51,9 +79,11 @@ export type AccessGateDeps = {
  */
 const clientKey = (request: AuthRequest): string => {
   const forwarded = request.headers['x-forwarded-for']?.split(',')[0]?.trim();
-  return request.listener === 'unix' && forwarded !== undefined && forwarded.length > 0
-    ? `addr:${forwarded}`
-    : `listener:${request.listener}`;
+  if (request.listener !== 'unix' || forwarded === undefined || forwarded.length === 0) {
+    return `listener:${request.listener}`;
+  }
+  // One IPv6 user usually holds a whole /64: count it as one address, or rotating within it escapes the limit (D60).
+  return forwarded.includes(':') ? `addr6:${ipv6Prefix64(forwarded)}` : `addr:${forwarded}`;
 };
 
 const accountArg = (rawArgs: unknown): string | undefined =>
@@ -119,13 +149,12 @@ const serviceForGrant = (deps: AccessGateDeps, grant: Grant): Result<AccessGrant
  */
 export const createAccessGate = (deps: AccessGateDeps) => {
   const windows = new Map<string, RateWindow>();
+  const badCredentials = new Map<string, RateWindow>();
+  const badCredentialLimit: RateLimit = { requests: MAX_BAD_CREDENTIALS_PER_MINUTE, windowMs: 60_000 };
   /** Counts a request for `key` (D57); a refusal says when to retry. */
   const admit = (key: string, limit: RateLimit | undefined): AccessRefusal | undefined => {
     if (limit === undefined) return undefined;
     const nowMs = deps.now().getTime();
-    if (windows.size >= MAX_TRACKED_KEYS) {
-      for (const [k, w] of windows) if (nowMs - w.startedAtMs >= Math.max(limit.windowMs, 60_000)) windows.delete(k);
-    }
     const taken = takeRequest(windows.get(key), limit, nowMs);
     if (!taken.ok) {
       return {
@@ -134,14 +163,64 @@ export const createAccessGate = (deps: AccessGateDeps) => {
         retryAfterSeconds: taken.error.retryAfterSeconds,
       };
     }
-    windows.set(key, taken.value);
+    // A hard cap, oldest first: many addresses can neither grow the table nor slow each request (D60).
+    rememberBounded(windows, key, taken.value, MAX_TRACKED_KEYS);
     return undefined;
   };
 
+  /** Whether `client` has sent too many refused credentials this minute (D60); one more is counted when `count`. */
+  const tooManyBad = (client: string, count: boolean): boolean => {
+    const nowMs = deps.now().getTime();
+    const current = badCredentials.get(client);
+    const live =
+      current !== undefined && nowMs - current.startedAtMs < badCredentialLimit.windowMs ? current : undefined;
+    if (!count) return live !== undefined && live.count >= badCredentialLimit.requests;
+    const taken = takeRequest(live, badCredentialLimit, nowMs);
+    if (taken.ok) rememberBounded(badCredentials, client, taken.value, MAX_TRACKED_KEYS);
+    return false;
+  };
+
+  let logWindowStartMs = 0;
+  let loggedInWindow = 0;
+  let suppressedInWindow = 0;
+  /** One audit line per refused request, throttled (D60): when, from where, and why; never a credential. */
+  const logRefusal = (client: string, refusal: AccessRefusal): void => {
+    const now = deps.now();
+    if (now.getTime() - logWindowStartMs >= 60_000) {
+      if (suppressedInWindow > 0)
+        deps.audit(`audit refused-summary at=${now.toISOString()} more=${suppressedInWindow}`);
+      logWindowStartMs = now.getTime();
+      loggedInWindow = 0;
+      suppressedInWindow = 0;
+    }
+    if (loggedInWindow >= MAX_REFUSAL_LOG_LINES_PER_MINUTE) {
+      suppressedInWindow++;
+      return;
+    }
+    loggedInWindow++;
+    deps.audit(
+      `audit refused at=${now.toISOString()} status=${refusal.status} client=${JSON.stringify(client)} reason=${JSON.stringify(refusal.message)}`,
+    );
+  };
+
   return async (request: AuthRequest): Promise<Result<AccessGranted, AccessRefusal>> => {
+    const client = clientKey(request);
+    const decided = await decide(request, client);
+    if (!decided.ok) {
+      if (decided.error.status === 401 || decided.error.status === 403) tooManyBad(client, true);
+      logRefusal(client, decided.error);
+    }
+    return decided;
+  };
+
+  async function decide(request: AuthRequest, client: string): Promise<Result<AccessGranted, AccessRefusal>> {
     const challenge = deps.wwwAuthenticate !== undefined ? { wwwAuthenticate: deps.wwwAuthenticate } : {};
-    const busyClient = admit(clientKey(request), deps.limits?.client);
+    const busyClient = admit(client, deps.limits?.client);
     if (busyClient !== undefined) return err(busyClient);
+    // Guessing credentials costs a call to the issuer each time: stop an address that keeps getting them wrong (D60).
+    if (deps.limits !== undefined && tooManyBad(client, false)) {
+      return err({ status: 429, message: 'Too many refused credentials', retryAfterSeconds: 60 });
+    }
     for (const provider of deps.providers) {
       const outcome = await provider(request);
       switch (outcome.kind) {
@@ -177,5 +256,5 @@ export const createAccessGate = (deps: AccessGateDeps) => {
       }
     }
     return err({ status: 401, message: 'Unauthorized: no credentials this server accepts', ...challenge });
-  };
+  }
 };

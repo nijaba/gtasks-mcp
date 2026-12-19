@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { AuthOutcome, AuthRequest, OAuthResourceConfig } from '../../access/nouns.ts';
-import { createGoogleTokeninfoProvider, createIntrospectionProvider } from './opaque.ts';
+import { createGoogleTokeninfoProvider, createIntrospectionProvider, ISSUER_CHECKS_PER_MINUTE } from './opaque.ts';
 
 const NOW = new Date('2026-12-19T12:00:00.000Z');
 const nowSeconds = Math.floor(NOW.getTime() / 1000);
@@ -95,6 +95,41 @@ describe('Google tokeninfo provider (D58)', () => {
       reason: 'token not active',
       code: 'invalid',
     });
+  });
+
+  test('refuses a token whose email Google does not say is verified (D60)', async () => {
+    const { email_verified: _, ...unstated } = goodInfo;
+    const provider = createGoogleTokeninfoProvider({
+      config: google,
+      now,
+      fetchImpl: fakeFetch({ [TOKENINFO]: { status: 200, body: unstated } }).fetchImpl,
+    });
+    expect(await provider(bearer('ya29.x'))).toEqual({
+      kind: 'rejected',
+      reason: 'email not verified',
+      code: 'invalid',
+    });
+  });
+
+  test('a refused token is refused again without asking Google (D60)', async () => {
+    const { calls, fetchImpl } = fakeFetch({ [TOKENINFO]: { status: 400, body: { error: 'invalid_token' } } });
+    const provider = createGoogleTokeninfoProvider({ config: google, now, fetchImpl });
+    const refused: AuthOutcome = { kind: 'rejected', reason: 'token not active', code: 'invalid' };
+    expect(await provider(bearer('ya29.made-up'))).toEqual(refused);
+    expect(await provider(bearer('ya29.made-up'))).toEqual(refused);
+    expect(calls.length).toBe(1);
+  });
+
+  test('asks Google at most ISSUER_CHECKS_PER_MINUTE times a minute, whoever sends the tokens (D60)', async () => {
+    const { calls, fetchImpl } = fakeFetch({ [TOKENINFO]: { status: 400, body: { error: 'invalid_token' } } });
+    const provider = createGoogleTokeninfoProvider({ config: google, now, fetchImpl });
+    for (let i = 0; i < ISSUER_CHECKS_PER_MINUTE; i++) await provider(bearer(`ya29.guess-${i}`));
+    expect(await provider(bearer('ya29.one-more'))).toEqual({
+      kind: 'rejected',
+      reason: 'too many token checks',
+      code: 'unavailable',
+    });
+    expect(calls.length).toBe(ISSUER_CHECKS_PER_MINUTE);
   });
 
   test('Google being unreachable is "unavailable", not a bad token (D56)', async () => {

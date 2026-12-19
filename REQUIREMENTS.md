@@ -381,6 +381,17 @@ for an undecided rule and will change with it.
 
 - **Decided (2026-12-19):** The Protected Resource Metadata (`D50`) lists `scopes_supported`, so an MCP client knows what to ask the issuer for: an issuer's own `scopes`, else `openid email` when Principals are named by email (`D53`), else `openid`. Google refuses a sign-in that asks for no scope.
 
+### D60. Made-up credentials cost the caller, not the issuer
+
+- **Decided (2026-12-19):** A public server must not let anyone on the internet make it call the issuer at will, nor grow its tables without bound (D57). So:
+  - a token the issuer refused is refused again for a minute without asking;
+  - the server asks the issuer at most 600 times a minute and 16 at once, whoever sends the tokens; past that it answers 503;
+  - an address that sends 10 refused credentials in a minute gets 429 for the rest of that minute;
+  - one IPv6 /64 counts as one address;
+  - the rate-limit and token tables keep at most a fixed number of entries, dropping the oldest;
+  - Google must state that the email is verified (`email_verified`), not merely leave it out;
+  - each refused request is logged (time, status, address, reason; never a credential), at most 30 lines a minute plus a count of the rest.
+
 ## Undecided Questions
 
 *(None open.)*

@@ -11,7 +11,7 @@ import { type RunningHttpMcpServer, startStreamableHttpServer } from '../integra
 import { signJwt, startMockIssuer } from '../integrations/oauth-resource/mock.ts';
 import { createOAuthBearerProvider } from '../integrations/oauth-resource/provider.ts';
 import { ok } from '../shared/types.ts';
-import { createAccessGate } from './http-access.ts';
+import { createAccessGate, MAX_BAD_CREDENTIALS_PER_MINUTE } from './http-access.ts';
 import { createMcpService } from './mcp-service.ts';
 
 const running: RunningHttpMcpServer[] = [];
@@ -265,6 +265,39 @@ describe('Public-facing protections at the gate (D56, D57)', () => {
       await post(socketPath, { 'X-Forwarded-For': '198.51.100.9' }, call('accounts_list', {}));
     const flood = await post(socketPath, { 'X-Forwarded-For': '198.51.100.9' }, call('accounts_list', {}));
     expect(flood.status).toBe(429);
+  });
+
+  it('stops an address that keeps sending refused credentials, and logs refusals without the credential (D60)', async () => {
+    const bad: AuthenticateRequest = async () => ({ kind: 'rejected', reason: 'token not active', code: 'invalid' });
+    const { socketPath, audit } = await startGated([bad], {
+      limits: { client: { requests: 1000, windowMs: 60_000 }, principal: { requests: 1000, windowMs: 60_000 } },
+    });
+    const guess = (addr: string) =>
+      post(
+        socketPath,
+        { 'X-Forwarded-For': addr, Authorization: 'Bearer ya29.secret-guess' },
+        call('accounts_list', {}),
+      );
+    for (let i = 0; i < MAX_BAD_CREDENTIALS_PER_MINUTE; i++) expect((await guess('203.0.113.7')).status).toBe(401);
+    const stopped = await guess('203.0.113.7');
+    expect(stopped.status).toBe(429);
+    expect(stopped.headers['retry-after']).toBe('60');
+    // Another address is not held back by the first one's guesses.
+    expect((await guess('198.51.100.4')).status).toBe(401);
+    const refusals = audit.filter((line) => line.startsWith('audit refused '));
+    expect(refusals[0]).toContain('status=401 client="addr:203.0.113.7" reason="Unauthorized: token not active"');
+    expect(audit.join('\n')).not.toContain('secret-guess');
+  });
+
+  it('counts one IPv6 /64 as one address (D60)', async () => {
+    const { socketPath } = await startGated([tailscale], {
+      limits: { client: { requests: 2, windowMs: 60_000 }, principal: { requests: 100, windowMs: 60_000 } },
+    });
+    const from = (addr: string) => post(socketPath, { ...nick, 'X-Forwarded-For': addr }, call('accounts_list', {}));
+    expect((await from('2001:db8:1:2::1')).status).toBe(200);
+    expect((await from('2001:0db8:0001:0002:ffff::9')).status).toBe(200);
+    expect((await from('2001:db8:1:2:abcd::7')).status).toBe(429);
+    expect((await from('2001:db8:1:3::1')).status).toBe(200);
   });
 
   it('tells a bad token (401, invalid_token) from an issuer that is down (503)', async () => {

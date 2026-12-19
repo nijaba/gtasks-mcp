@@ -15,8 +15,25 @@ import { bearerToken, discoveryUrls, fetchJson, looksLikeJws } from './provider.
 export const GOOGLE_TOKENINFO_URL = 'https://oauth2.googleapis.com/tokeninfo';
 /** How long a valid answer is remembered, at most (never past the token's own expiry). */
 export const OPAQUE_CACHE_MS = 5 * 60_000;
-/** How many remembered answers are kept. */
+/** How many remembered answers are kept; the oldest go first. */
 export const OPAQUE_CACHE_MAX = 1000;
+/** How long a token the issuer refused is refused again without asking (D60). */
+export const OPAQUE_NEGATIVE_CACHE_MS = 60_000;
+/** At most this many questions to the issuer per minute, whoever sends the tokens (D60). */
+export const ISSUER_CHECKS_PER_MINUTE = 600;
+/** At most this many questions to the issuer in flight at once (D60). */
+export const MAX_CONCURRENT_ISSUER_CHECKS = 16;
+
+/** Stores `value` under `key`, dropping the oldest entries past `max`, so the table never grows without bound. */
+const rememberBounded = <V>(table: Map<string, V>, key: string, value: V, max: number): void => {
+  table.delete(key);
+  table.set(key, value);
+  while (table.size > max) {
+    const oldest = table.keys().next();
+    if (oldest.done === true) break;
+    table.delete(oldest.value);
+  }
+};
 
 /** Why an issuer's answer did not authenticate: the token's fault, or ours (the issuer could not be asked). */
 type CheckFailure = { readonly reason: string; readonly code: 'invalid' | 'unavailable' };
@@ -109,6 +126,10 @@ const opaqueProvider = (
   isMine: (token: string) => boolean,
 ): AuthenticateRequest => {
   const remembered = new Map<string, { readonly principal: Principal; readonly untilMs: number }>();
+  const refused = new Map<string, { readonly reason: string; readonly untilMs: number }>();
+  let windowStartMs = 0;
+  let checksInWindow = 0;
+  let inFlight = 0;
   return async (request: AuthRequest): Promise<AuthOutcome> => {
     const token = opaqueToken(request);
     if (!token.ok) return token.error;
@@ -117,18 +138,41 @@ const opaqueProvider = (
     const key = createHash('sha256').update(token.value).digest('hex');
     const known = remembered.get(key);
     if (known !== undefined && known.untilMs > nowMs) return { kind: 'authenticated', principal: known.principal };
-    const answer = await claims(token.value);
-    if (!answer.ok) return { kind: 'rejected', reason: answer.error.reason, code: answer.error.code };
-    const principal = principalFromActiveToken(answer.value, options.config, Math.floor(nowMs / 1000));
-    if (!principal.ok) return { kind: 'rejected', reason: principal.error, code: 'invalid' };
-    if (remembered.size >= OPAQUE_CACHE_MAX) {
-      for (const [k, v] of remembered) if (v.untilMs <= nowMs) remembered.delete(k);
-      if (remembered.size >= OPAQUE_CACHE_MAX) remembered.clear();
+    const bad = refused.get(key);
+    if (bad !== undefined && bad.untilMs > nowMs) return { kind: 'rejected', reason: bad.reason, code: 'invalid' };
+    // Made-up tokens must not turn this server into a flood of calls to the issuer (D60).
+    if (nowMs - windowStartMs >= 60_000) {
+      windowStartMs = nowMs;
+      checksInWindow = 0;
     }
-    remembered.set(key, {
-      principal: principal.value,
-      untilMs: Math.min(nowMs + OPAQUE_CACHE_MS, answer.value.exp * 1000),
-    });
+    if (checksInWindow >= ISSUER_CHECKS_PER_MINUTE || inFlight >= MAX_CONCURRENT_ISSUER_CHECKS) {
+      return { kind: 'rejected', reason: 'too many token checks', code: 'unavailable' };
+    }
+    checksInWindow++;
+    inFlight++;
+    let answer: Result<ActiveToken, CheckFailure>;
+    try {
+      answer = await claims(token.value);
+    } finally {
+      inFlight--;
+    }
+    const refuse = (reason: string): AuthOutcome => {
+      rememberBounded(refused, key, { reason, untilMs: nowMs + OPAQUE_NEGATIVE_CACHE_MS }, OPAQUE_CACHE_MAX);
+      return { kind: 'rejected', reason, code: 'invalid' };
+    };
+    if (!answer.ok) {
+      return answer.error.code === 'invalid'
+        ? refuse(answer.error.reason)
+        : { kind: 'rejected', reason: answer.error.reason, code: answer.error.code };
+    }
+    const principal = principalFromActiveToken(answer.value, options.config, Math.floor(nowMs / 1000));
+    if (!principal.ok) return refuse(principal.error);
+    rememberBounded(
+      remembered,
+      key,
+      { principal: principal.value, untilMs: Math.min(nowMs + OPAQUE_CACHE_MS, answer.value.exp * 1000) },
+      OPAQUE_CACHE_MAX,
+    );
     return { kind: 'authenticated', principal: principal.value };
   };
 };
@@ -156,7 +200,8 @@ export const createGoogleTokeninfoProvider = (options: OpaqueProviderOptions): A
         aud: info.data.aud,
         ...(info.data.sub !== undefined ? { sub: info.data.sub } : {}),
         ...(info.data.email !== undefined ? { email: info.data.email } : {}),
-        ...(info.data.email_verified !== undefined ? { emailVerified: info.data.email_verified } : {}),
+        // Google states email_verified whenever it gives an email; its absence is not taken as yes (D60).
+        emailVerified: info.data.email_verified === true,
         exp: info.data.exp,
       });
     },
