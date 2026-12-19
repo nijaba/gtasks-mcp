@@ -270,7 +270,15 @@ const toTask = (raw: z.infer<typeof taskWireSchema>, taskListId: TaskListId): Ta
   };
 };
 
+/** Encodes one path segment; `@default` stays literal. */
 const encodeSegment = (segment: string): string => (segment === '@default' ? '@default' : encodeURIComponent(segment));
+
+/**
+ * A "." or ".." path segment, also percent-encoded: `new URL()` collapses all of them into another path, so a
+ * request whose path holds one is never sent (D44).
+ */
+const DOT_SEGMENT_RE = /^(?:\.|%2e){1,2}$/i;
+const hasDotSegment = (path: string): boolean => path.split('/').some((segment) => DOT_SEGMENT_RE.test(segment));
 
 const isAbortError = (error: unknown): boolean =>
   error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
@@ -336,6 +344,9 @@ export const createGTasksRestClient = (options: GTasksRestClientOptions): GTasks
       readonly body?: unknown;
     } = {},
   ): Promise<Result<string, GTasksApiError>> => {
+    if (hasDotSegment(path)) {
+      return err({ kind: 'http', status: 400, message: 'refused locally: an id must not be "." or ".."' });
+    }
     for (let retry = 0; ; retry++) {
       const attempt = await sendOnce(method, path, reqOptions);
       if (attempt.result.ok || retry >= maxRetries || !isRetryableAttempt(method, attempt.failure)) {

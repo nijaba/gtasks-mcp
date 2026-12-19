@@ -312,6 +312,10 @@ for an undecided rule and will change with it.
 
 - **Decided (2026-12-19):** One installation can hold several signed-in **Accounts**. `default` keeps today's credentials file (`GTASKS_CREDENTIALS_PATH` or `<configDir>/credentials.json`, `D14`), so existing setups need no change. A named Account (1-32 lowercase letters, digits, `-` or `_`, starting with a letter or digit) stores its OAuth Credentials in `<configDir>/accounts/<name>.json` with the same `0600` rules (`I2`); the OAuth Client Config is shared. Every `gtasks` command takes `--account <name>` (`auth login`/`status`/`logout` included; `auth status` then shows `account`), and login hints in errors name the Account. Every MCP tool takes an optional `account`; a call without it uses `default`. A read-only MCP tool `accounts_list` returns the Accounts with stored credentials (`default` first when signed in), as `{ accounts: [{ name, isDefault }] }` (`D34`). An unknown or malformed `account` is refused without a Google Tasks API call, naming the available ones and the login command. Each Account has its own Access Mode from its own scope (`D30`); `--read-only` and `GTASKS_READ_ONLY` apply to all (`I1`). MCP Resources (`D9`) use `default` only. Accounts are not linked to Google email addresses: the `tasks` scope cannot read them.
 
+### D44. `.` and `..` are never ids
+
+- **Decided (2026-12-19):** A `taskListId`, `taskId`, `parent`, `previous` or `destinationTasklist` that is `.` or `..` after trimming is refused locally as `invalid_request` before any Google Tasks API call, on every tool, CLI command and Task Resource URI (percent-encoded `%2E` forms included), because a URL collapses such a path segment into another path. Ids that merely contain dots, and `@default`, are unaffected; no other character rule is added, as Google's id format is not published. As a second guard, the REST client (`D19`) never sends a request whose path holds such a segment.
+
 ## Undecided Questions
 
 *(None — all open questions have been resolved.)*
