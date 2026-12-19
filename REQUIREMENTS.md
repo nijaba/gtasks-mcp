@@ -335,7 +335,7 @@ for an undecided rule and will change with it.
 
 ### D48. Tailscale identity is trusted only on a unix socket *(proposed)*
 
-- **Proposed (2026-12-19):** `--socket <path>` serves Streamable HTTP on a unix socket instead of TCP: its folder is created `0700`, the socket `0600`. `tailscale serve` proxies to it (`tailscale serve --https=8443 unix:<path>`, supported by the installed 1.106) and adds `Tailscale-User-Login` and `Tailscale-User-Name`. The Tailscale Auth Provider names the Principal `tailscale:<login>` from them, only on the socket: on TCP any local process could forge them, so a request carrying them there is rejected. Tagged devices carry no user headers and so are never a Tailscale Principal.
+- **Proposed (2026-12-19):** `--socket <path>` serves Streamable HTTP on a unix socket instead of TCP: its folder is created `0700`, the socket `0600`. `tailscale serve` proxies to it (`tailscale serve --https=8443 unix:<path>`, supported by the installed 1.106) and adds `Tailscale-User-Login` and `Tailscale-User-Name`. The Tailscale Auth Provider names the Principal `tailscale:<login>` from them, only on the socket: on TCP any local process could forge them, so a request carrying them there is rejected. Tagged devices carry no user headers and so are never a Tailscale Principal. Tailscale 1.106's source deletes any client-sent `Tailscale-User-*`, `Tailscale-Funnel-Request` and `Tailscale-Headers-Info` headers before setting its own, sets none of them for Funnel requests (only `Tailscale-Funnel-Request: ?1`), and overwrites `X-Forwarded-For` and `X-Forwarded-Host`. It sends `Host: localhost` to a socket, so on the socket the `Host` check (`D26`, `D46`) reads `X-Forwarded-Host`.
 
 ### D49. Each Principal is granted one or more Accounts *(proposed)*
 
@@ -360,6 +360,18 @@ for an undecided rule and will change with it.
 ### D54. A startup flag chooses whether HTTP is open
 
 - **Decided (2026-12-19):** `gtasks-mcp --http` starts gated when an Access Policy exists, and with `--no-auth` serves every caller that passes the Host/Origin guards (`D26`, `D46`). It refuses to start with neither, and with both, so a forgotten flag never leaves the server open. Resolves U6.
+
+### D55. `--public` serves the internet through a TLS proxy, OAuth only
+
+- **Decided (2026-12-19):** `gtasks-mcp --http --public` is for a server reachable from the internet through a TLS proxy such as Tailscale Funnel. It starts only behind one (`--socket`, or a loopback `--host`), only with an Access Policy naming at least one OAuth issuer, only with every issuer, resource and key URL `https:`, and never with `--no-auth`. Tailscale identity is off under `--public` until a live Funnel test confirms what the source shows (`D48`), so tailnet devices sign in with OAuth too. A request body must state its length (`D57`), and tokens have a maximum lifetime (`D56`).
+
+### D56. A bad token and an unreachable issuer answer differently
+
+- **Decided (2026-12-19):** A token that fails its checks is `401` with `WWW-Authenticate: …, error="invalid_token"`, so the client signs in again. An issuer whose keys cannot be fetched is `503` with `Retry-After: 30`, so the client retries. Under `--public` a token must carry `iat` and live at most an hour from `iat` to `exp` (`PUBLIC_MAX_TOKEN_LIFETIME_SECONDS`), which limits how long a stolen one works.
+
+### D57. Requests are limited in rate and size
+
+- **Decided (2026-12-19), values proposed:** With an Access Policy, each client address may make 300 requests a minute before authentication, and each Principal 120 a minute after it; past either, `429` with `Retry-After`. The client address is `X-Forwarded-For` on the socket (set by the proxy), else the listener. A request body over 1 MiB is `413`, before it is read; under `--public` a body of unstated length is `411`.
 
 ## Undecided Questions
 

@@ -30,7 +30,13 @@ export type AuthRequest = {
 export type AuthOutcome =
   | { readonly kind: 'authenticated'; readonly principal: Principal }
   | { readonly kind: 'not-mine' }
-  | { readonly kind: 'rejected'; readonly reason: string };
+  | { readonly kind: 'rejected'; readonly reason: string; readonly code: AuthRejection };
+
+/**
+ * Why credentials were rejected (D56): `invalid` is the caller's fault (a bad, expired or forged credential);
+ * `unavailable` is ours (the issuer's keys could not be fetched), so the caller should retry rather than sign in again.
+ */
+export type AuthRejection = 'invalid' | 'unavailable';
 
 /** How a Principal may use an Account (D49). */
 export type GrantMode = 'read-only' | 'read-write';
@@ -57,6 +63,10 @@ export type OAuthResourceConfig = {
   readonly audiences?: readonly string[];
   /** Where the issuer publishes its signing keys; discovered from the issuer when left out. */
   readonly jwksUri?: string;
+  /** Refuse an `http:` issuer, resource or key URL (D55). */
+  readonly requireHttps?: boolean;
+  /** Refuse tokens without `iat` or living longer than this from `iat` to `exp` (D56). */
+  readonly maxLifetimeSeconds?: number;
   /** Which claim names the Principal: `email` (default, D53) or `sub`. */
   readonly subjectClaim: 'sub' | 'email';
 };
@@ -82,3 +92,24 @@ export type AccessError = {
   readonly code: AccessErrorCode;
   readonly message: string;
 };
+
+/** How many requests one key (a client address or a Principal) may make per window (D57). */
+export type RateLimit = {
+  readonly requests: number;
+  readonly windowMs: number;
+};
+
+/** One key's count in its current window (D57). */
+export type RateWindow = {
+  readonly startedAtMs: number;
+  readonly count: number;
+};
+
+/** Requests per client address per minute, counted before authentication (D57). */
+export const CLIENT_RATE_LIMIT: RateLimit = { requests: 300, windowMs: 60_000 };
+
+/** Requests per Principal per minute (D57). */
+export const PRINCIPAL_RATE_LIMIT: RateLimit = { requests: 120, windowMs: 60_000 };
+
+/** The longest an OAuth token may live, from `iat` to `exp`, under `--public` (D56): an hour, as Google's do. */
+export const PUBLIC_MAX_TOKEN_LIFETIME_SECONDS = 3600;

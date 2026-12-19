@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { AuthRequest } from '../../access/nouns.ts';
 import { DEFAULT_HTTP_HOST, DEFAULT_HTTP_PORT, MCP_HTTP_ENDPOINT } from '../../http/nouns.ts';
-import { validateHttpRequest } from '../../http/verbs.ts';
+import { checkRequestSize, validateHttpRequest } from '../../http/verbs.ts';
 import type { McpService } from '../../mcp/ports.ts';
 import { redactSecrets } from '../../shared/redact.ts';
 import type { Result } from '../../shared/types.ts';
@@ -20,14 +20,19 @@ export type StartStreamableHttpOptions = {
   /** Listen on this unix socket instead of TCP; its folder is created 0700 (D48). */
   readonly socketPath?: string;
   /** Decides who may call, per request (D47); without it every request that passes the guards is served. */
-  readonly authorize?: (
-    request: AuthRequest,
-  ) => Promise<
+  readonly authorize?: (request: AuthRequest) => Promise<
     Result<
       { readonly service: McpService; readonly readOnly: boolean },
-      { readonly status: 401 | 403; readonly message: string; readonly wwwAuthenticate?: string }
+      {
+        readonly status: 401 | 403 | 429 | 503;
+        readonly message: string;
+        readonly wwwAuthenticate?: string;
+        readonly retryAfterSeconds?: number;
+      }
     >
   >;
+  /** Refuse a body of unstated length (D57); set by `--public`. */
+  readonly requireContentLength?: boolean;
   /** An RFC 9728 Protected Resource Metadata document, served on GET at `path` without authentication (D50). */
   readonly resourceMetadata?: { readonly path: string; readonly body: unknown };
 };
@@ -68,11 +73,17 @@ export const startStreamableHttpServer = (options: StartStreamableHttpOptions): 
         res.end(JSON.stringify(options.resourceMetadata.body));
         return;
       }
+      const headers = flattenIncomingHeaders(req.headers);
       const decision = validateHttpRequest(
         {
           method: req.method ?? '',
           path: req.url ?? '/',
-          headers: flattenIncomingHeaders(req.headers),
+          // `tailscale serve` sends `Host: localhost` to a unix socket and the caller's host as X-Forwarded-Host,
+          // which it always overwrites; only something that can open the socket could set it otherwise (D48).
+          headers:
+            listener === 'unix' && headers['x-forwarded-host'] !== undefined
+              ? { ...headers, host: headers['x-forwarded-host'] }
+              : headers,
         },
         {
           boundHost: host,
@@ -101,16 +112,26 @@ export const startStreamableHttpServer = (options: StartStreamableHttpOptions): 
         }
       }
 
+      const size = checkRequestSize(headers['content-length'], options.requireContentLength === true);
+      if (!size.ok) {
+        res.writeHead(size.error.status, { 'content-type': 'text/plain', connection: 'close' });
+        res.end(size.error.message);
+        return;
+      }
+
       void (async () => {
         let service = options.service;
         let readOnly = options.readOnly === true;
         if (options.authorize !== undefined) {
-          const access = await options.authorize({ headers: flattenIncomingHeaders(req.headers), listener });
+          const access = await options.authorize({ headers, listener });
           if (!access.ok) {
             res.writeHead(access.error.status, {
               'content-type': 'text/plain',
               ...(access.error.wwwAuthenticate !== undefined
                 ? { 'www-authenticate': access.error.wwwAuthenticate }
+                : {}),
+              ...(access.error.retryAfterSeconds !== undefined
+                ? { 'retry-after': String(access.error.retryAfterSeconds) }
                 : {}),
             });
             res.end(access.error.message);

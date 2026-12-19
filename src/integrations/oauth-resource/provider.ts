@@ -45,7 +45,16 @@ export type ProtectedResourceMetadata = {
 const serverMetadataSchema = z.object({ issuer: z.string(), jwks_uri: z.url() });
 
 const NOT_MINE: AuthOutcome = { kind: 'not-mine' };
-const rejected = (reason: string): AuthOutcome => ({ kind: 'rejected', reason });
+/** Reasons that mean the issuer could not be reached, not that the token is bad (D56). */
+const UNAVAILABLE_REASONS: ReadonlySet<string> = new Set(['issuer metadata unavailable', 'keys unavailable']);
+
+const rejected = (reason: string): AuthOutcome => ({
+  kind: 'rejected',
+  reason,
+  code: UNAVAILABLE_REASONS.has(reason) ? 'unavailable' : 'invalid',
+});
+
+const isHttps = (url: string): boolean => url.startsWith('https://');
 
 /** Where the issuer's metadata may live: RFC 8414 (path inserted), then OpenID Connect (inserted, then appended). */
 export const discoveryUrls = (issuer: string): readonly string[] => {
@@ -125,7 +134,11 @@ export const createOAuthBearerProvider = (options: OAuthBearerProviderOptions): 
       const body = await fetchJson(fetchImpl, url);
       if (!body.ok) continue;
       const metadata = serverMetadataSchema.safeParse(body.value);
-      if (metadata.success && metadata.data.issuer === config.issuer) {
+      if (
+        metadata.success &&
+        metadata.data.issuer === config.issuer &&
+        (config.requireHttps !== true || isHttps(metadata.data.jwks_uri))
+      ) {
         jwksUri = metadata.data.jwks_uri;
         return ok(jwksUri);
       }

@@ -1,12 +1,17 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { OAuthResourceConfig } from '../access/nouns.ts';
+import {
+  CLIENT_RATE_LIMIT,
+  type OAuthResourceConfig,
+  PRINCIPAL_RATE_LIMIT,
+  PUBLIC_MAX_TOKEN_LIFETIME_SECONDS,
+} from '../access/nouns.ts';
 import type { AuthenticateRequest } from '../access/ports.ts';
 import { authenticateTailscale, parseAccessPolicy } from '../access/verbs.ts';
 import { type AccountName, DEFAULT_ACCOUNT } from '../auth/nouns.ts';
 import { parseAccountName, parseReadOnlyEnv, resolveAccessPolicyPath } from '../auth/verbs.ts';
 import { validateApiBaseUrl } from '../cli/verbs.ts';
 import { nonLoopbackWarning, parseAllowedList } from '../http/queries.ts';
-import { httpAccessStartup } from '../http/verbs.ts';
+import { allowPublicStartup, httpAccessStartup } from '../http/verbs.ts';
 import { readNodeEnv } from '../integrations/env/node.ts';
 import { createNodeFsStore } from '../integrations/fs/store.ts';
 import { createGTasksRestClient } from '../integrations/gtasks/client.ts';
@@ -122,11 +127,14 @@ export const createLiveMcpService = (
  * Builds the HTTP access gate from the Access Policy file (D47-D50), or nothing when there is no file: the server
  * then serves every request that passes the Host/Origin guards, as before (D26).
  */
-const loadAccessGate = async (live: {
-  readonly readOnly: boolean;
-  readonly serviceFor: AccessGateDeps['serviceFor'];
-  readonly storedAccounts: AccessGateDeps['storedAccounts'];
-}): Promise<
+const loadAccessGate = async (
+  live: {
+    readonly readOnly: boolean;
+    readonly serviceFor: AccessGateDeps['serviceFor'];
+    readonly storedAccounts: AccessGateDeps['storedAccounts'];
+  },
+  mode: { readonly public: boolean; readonly noAuth: boolean; readonly socket: boolean; readonly host: string },
+): Promise<
   Result<
     | {
         readonly authorize: ReturnType<typeof createAccessGate>;
@@ -139,14 +147,36 @@ const loadAccessGate = async (live: {
   const path = resolveAccessPolicyPath(readNodeEnv());
   const raw = await createNodeFsStore().readFile(path);
   if (!raw.ok) return err(raw.error);
-  if (raw.value === undefined) return ok(undefined);
-  const policy = parseAccessPolicy(raw.value, (name) => parseAccountName(name).ok);
-  if (!policy.ok) return err(`${path}: ${policy.error.message}`);
+  const policy =
+    raw.value === undefined ? undefined : parseAccessPolicy(raw.value, (name) => parseAccountName(name).ok);
+  if (policy !== undefined && !policy.ok) return err(`${path}: ${policy.error.message}`);
+  if (mode.public) {
+    const allowed = allowPublicStartup({
+      hasAccessPolicy: policy !== undefined,
+      noAuth: mode.noAuth,
+      oauthUrls: (policy?.value.oauth ?? []).flatMap((c) => [c.issuer, c.resource, ...(c.jwksUri ? [c.jwksUri] : [])]),
+      listensOnSocket: mode.socket,
+      host: mode.host,
+    });
+    if (!allowed.ok) return err(allowed.error);
+  }
+  if (policy === undefined) return ok(undefined);
   const providers: AuthenticateRequest[] = [];
-  if (policy.value.tailscale) providers.push(async (request) => authenticateTailscale(request));
-  const [firstIssuer, ...otherIssuers] = policy.value.oauth;
+  // Under --public, Tailscale identity stays off until a live Funnel test confirms what the source shows (D55).
+  if (policy.value.tailscale && !mode.public) providers.push(async (request) => authenticateTailscale(request));
+  const issuers: readonly OAuthResourceConfig[] = mode.public
+    ? policy.value.oauth.map((c) => ({
+        ...c,
+        requireHttps: true,
+        maxLifetimeSeconds: Math.min(
+          c.maxLifetimeSeconds ?? PUBLIC_MAX_TOKEN_LIFETIME_SECONDS,
+          PUBLIC_MAX_TOKEN_LIFETIME_SECONDS,
+        ),
+      }))
+    : policy.value.oauth;
+  const [firstIssuer, ...otherIssuers] = issuers;
   const metadata = firstIssuer !== undefined ? oauthMetadataRoute(firstIssuer) : undefined;
-  for (const config of policy.value.oauth) {
+  for (const config of issuers) {
     providers.push(createOAuthBearerProvider({ config, now: () => new Date() }));
   }
   if (providers.length === 0) return err(`${path}: no Auth Provider is enabled`);
@@ -159,6 +189,7 @@ const loadAccessGate = async (live: {
     serverReadOnly: live.readOnly,
     audit: (line) => process.stderr.write(`${line}\n`),
     now: () => new Date(),
+    limits: { client: CLIENT_RATE_LIMIT, principal: PRINCIPAL_RATE_LIMIT },
   });
   return ok({
     authorize,
@@ -216,7 +247,12 @@ export const runServerMain = async (argv: readonly string[]): Promise<void> => {
       }
       const allowedHosts = parseAllowedList(process.env.GTASKS_ALLOWED_HOSTS);
       const allowedOrigins = parseAllowedList(process.env.GTASKS_ALLOWED_ORIGINS);
-      const gate = await loadAccessGate(live.value);
+      const gate = await loadAccessGate(live.value, {
+        public: mode.public === true,
+        noAuth: mode.noAuth === true,
+        socket: mode.socket !== undefined,
+        host: mode.host,
+      });
       if (!gate.ok) {
         process.stderr.write(`${gate.error}\n`);
         process.exit(1);
@@ -231,6 +267,7 @@ export const runServerMain = async (argv: readonly string[]): Promise<void> => {
         host: mode.host,
         port: mode.port,
         ...(mode.socket !== undefined ? { socketPath: mode.socket } : {}),
+        ...(mode.public === true ? { requireContentLength: true } : {}),
         ...(gate.value !== undefined ? { authorize: gate.value.authorize } : {}),
         ...(gate.value?.resourceMetadata !== undefined ? { resourceMetadata: gate.value.resourceMetadata } : {}),
         ...(live.value.readOnly ? { readOnly: true } : {}),

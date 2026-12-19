@@ -281,6 +281,8 @@ describe('createOAuthBearerProvider: JWKS fetching', () => {
     const provider = createOAuthBearerProvider({ config: configFor(), now });
     const outcome = await provider(bearer(signJwt(issuer.rsa, claims())));
     expect(outcome.kind).toBe('rejected');
+    // The issuer being down is ours to retry, not the caller's to sign in again (D56).
+    expect(outcome.kind === 'rejected' && outcome.code).toBe('unavailable');
   });
 
   test('fetch that throws → rejected, not thrown', async () => {
@@ -354,5 +356,21 @@ describe('protectedResourceMetadata and wwwAuthenticateHeader', () => {
     expect(wwwAuthenticateHeader(url, 'invalid_token')).toBe(
       `Bearer resource_metadata="${url}", error="invalid_token"`,
     );
+  });
+});
+
+describe('Public-mode token rules (D55, D56)', () => {
+  test('a maximum lifetime needs iat and refuses longer tokens; a bad token is "invalid"', async () => {
+    const provider = createOAuthBearerProvider({ config: configFor({ maxLifetimeSeconds: 3600 }), now });
+    const long = await provider(bearer(signJwt(issuer.rsa, claims({ exp: seconds() + 3601 }))));
+    expect(long).toEqual({ kind: 'rejected', reason: 'token lifetime too long', code: 'invalid' });
+    expect(rejectedReason(await provider(bearer(signJwt(issuer.rsa, claims({ iat: undefined })))))).toBe('missing iat');
+    expect((await provider(bearer(signJwt(issuer.rsa, claims({ exp: seconds() + 3600 }))))).kind).toBe('authenticated');
+  });
+
+  test('requireHttps refuses keys published at an http address', async () => {
+    const provider = createOAuthBearerProvider({ config: configFor({ requireHttps: true }), now });
+    const outcome = await provider(bearer(signJwt(issuer.rsa, claims())));
+    expect(outcome).toEqual({ kind: 'rejected', reason: 'issuer metadata unavailable', code: 'unavailable' });
   });
 });

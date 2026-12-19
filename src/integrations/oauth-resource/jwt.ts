@@ -240,6 +240,10 @@ export const checkClaims = (
   if (claims.iat !== undefined && claims.iat > nowSeconds + CLOCK_SKEW_SECONDS) {
     return err('token issued in the future');
   }
+  if (config.maxLifetimeSeconds !== undefined) {
+    if (claims.iat === undefined) return err('missing iat');
+    if (claims.exp - claims.iat > config.maxLifetimeSeconds) return err('token lifetime too long');
+  }
   const subject = config.subjectClaim === 'email' ? claims.email : claims.sub;
   if (subject === undefined || subject.length === 0) {
     return err('missing subject');

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import type { AccessPolicy, Principal } from './nouns.ts';
 import { auditLine, grantedAccounts } from './queries.ts';
-import { authenticateTailscale, authorizeAccount, firstAuthOutcome, grantFor, parseAccessPolicy } from './verbs.ts';
+import {
+  authenticateTailscale,
+  authorizeAccount,
+  firstAuthOutcome,
+  grantFor,
+  parseAccessPolicy,
+  takeRequest,
+} from './verbs.ts';
 
 const isAccountName = (name: string): boolean => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name);
 const me: Principal = { provider: 'tailscale', subject: 'nijaba@github', display: 'Nick' };
@@ -21,6 +28,7 @@ describe('Tailscale Auth Provider (D48)', () => {
     expect(authenticateTailscale({ headers, listener: 'tcp' })).toEqual({
       kind: 'rejected',
       reason: 'Tailscale identity headers are only accepted on the unix socket',
+      code: 'invalid',
     });
   });
 
@@ -32,7 +40,7 @@ describe('Tailscale Auth Provider (D48)', () => {
   });
 
   it('lets the first provider that decides win (D47)', () => {
-    const rejected = { kind: 'rejected', reason: 'bad token' } as const;
+    const rejected = { kind: 'rejected', reason: 'bad token', code: 'invalid' } as const;
     expect(firstAuthOutcome([{ kind: 'not-mine' }, rejected, { kind: 'authenticated', principal: me }])).toEqual(
       rejected,
     );
@@ -131,5 +139,23 @@ describe('Audit line (D51)', () => {
     ).toBe(
       'audit at=2026-12-19T06:00:00.000Z provider=tailscale subject="evil outcome=ok" tool="tasks_delete" account="default" mode=read-write outcome=refused',
     );
+  });
+});
+
+describe('Rate limit (D57)', () => {
+  it('allows the limit per window, then says when to retry, and starts afresh after the window', () => {
+    const limit = { requests: 2, windowMs: 60_000 };
+    const first = takeRequest(undefined, limit, 0);
+    expect(first).toEqual({ ok: true, value: { startedAtMs: 0, count: 1 } });
+    const second = takeRequest(first.ok ? first.value : undefined, limit, 10_000);
+    expect(second).toEqual({ ok: true, value: { startedAtMs: 0, count: 2 } });
+    expect(takeRequest(second.ok ? second.value : undefined, limit, 30_500)).toEqual({
+      ok: false,
+      error: { retryAfterSeconds: 30 },
+    });
+    expect(takeRequest(second.ok ? second.value : undefined, limit, 60_000)).toEqual({
+      ok: true,
+      value: { startedAtMs: 60_000, count: 1 },
+    });
   });
 });

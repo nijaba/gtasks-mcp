@@ -12,11 +12,13 @@ export type ServerMode =
       readonly socket?: string;
       /** Serve every caller without an Access Policy, as before D47 (D54). */
       readonly noAuth?: boolean;
+      /** Reachable from the internet through a TLS proxy such as Tailscale Funnel: OAuth only (D55). */
+      readonly public?: boolean;
     };
 
 const PORT_DIGITS_RE = /^\d+$/;
 
-/** Parses `gtasks-mcp` startup flags (`stdio` by default, or `--http [--host <addr>] [--port <n> | --socket <path>] [--no-auth] [--read-only]`) (D12, D26, D30, D48, D54). */
+/** Parses `gtasks-mcp` startup flags (`stdio` by default, or `--http [--host <addr>] [--port <n> | --socket <path>] [--no-auth | --public] [--read-only]`) (D12, D26, D30, D48, D54, D55). */
 export const parseServerArgs = (argv: readonly string[]): Result<ServerMode, string> => {
   let httpMode = false;
   let readOnly = false;
@@ -24,6 +26,7 @@ export const parseServerArgs = (argv: readonly string[]): Result<ServerMode, str
   let port: number | undefined;
   let socket: string | undefined;
   let noAuth = false;
+  let publicMode = false;
 
   const parseHostValue = (value: string | undefined): Result<string, string> => {
     if (value === undefined || value.startsWith('--') || value.trim().length === 0) {
@@ -71,6 +74,8 @@ export const parseServerArgs = (argv: readonly string[]): Result<ServerMode, str
       const parsed = parsePortValue(arg.slice('--port='.length));
       if (!parsed.ok) return parsed;
       port = parsed.value;
+    } else if (arg === '--public') {
+      publicMode = true;
     } else if (arg === '--no-auth') {
       noAuth = true;
     } else if (arg === '--socket' || arg.startsWith('--socket=')) {
@@ -87,6 +92,7 @@ export const parseServerArgs = (argv: readonly string[]): Result<ServerMode, str
     if (port !== undefined) return err('--port requires --http');
     if (socket !== undefined) return err('--socket requires --http');
     if (noAuth) return err('--no-auth requires --http');
+    if (publicMode) return err('--public requires --http');
     return ok({
       kind: 'stdio',
       ...(readOnly ? { readOnly: true } : {}),
@@ -100,6 +106,7 @@ export const parseServerArgs = (argv: readonly string[]): Result<ServerMode, str
     kind: 'http',
     ...(socket !== undefined ? { socket } : {}),
     ...(noAuth ? { noAuth: true } : {}),
+    ...(publicMode ? { public: true } : {}),
     host: host ?? DEFAULT_HTTP_HOST,
     port: port ?? DEFAULT_HTTP_PORT,
     ...(readOnly ? { readOnly: true } : {}),

@@ -50,5 +50,10 @@ describe('parseServerArgs: --socket and --no-auth (D48, D54)', () => {
       error: '--socket cannot be combined with --host or --port',
     });
     expect(parseServerArgs(['--no-auth'])).toEqual({ ok: false, error: '--no-auth requires --http' });
+    expect(parseServerArgs(['--http', '--public', '--socket', '/run/x.sock'])).toEqual({
+      ok: true,
+      value: { kind: 'http', host: '127.0.0.1', port: 3000, socket: '/run/x.sock', public: true },
+    });
+    expect(parseServerArgs(['--public'])).toEqual({ ok: false, error: '--public requires --http' });
   });
 });

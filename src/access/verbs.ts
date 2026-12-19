@@ -9,6 +9,8 @@ import type {
   Grant,
   GrantMode,
   Principal,
+  RateLimit,
+  RateWindow,
 } from './nouns.ts';
 
 /** The identity headers `tailscale serve` adds for a request from a user's device (D48). */
@@ -24,7 +26,11 @@ export const authenticateTailscale = (request: AuthRequest): AuthOutcome => {
   const login = request.headers[TAILSCALE_LOGIN_HEADER]?.trim();
   if (login === undefined || login.length === 0) return { kind: 'not-mine' };
   if (request.listener !== 'unix') {
-    return { kind: 'rejected', reason: 'Tailscale identity headers are only accepted on the unix socket' };
+    return {
+      kind: 'rejected',
+      reason: 'Tailscale identity headers are only accepted on the unix socket',
+      code: 'invalid',
+    };
   }
   const name = request.headers[TAILSCALE_NAME_HEADER]?.trim();
   return {
@@ -168,4 +174,21 @@ export const authorizeAccount = (
     });
   }
   return ok({ account, mode });
+};
+
+/**
+ * Counts one request against a key's window (D57): the window's new count, or how many seconds until the key may try
+ * again.
+ */
+export const takeRequest = (
+  window: RateWindow | undefined,
+  limit: RateLimit,
+  nowMs: number,
+): Result<RateWindow, { readonly retryAfterSeconds: number }> => {
+  const current = window !== undefined && nowMs - window.startedAtMs < limit.windowMs ? window : undefined;
+  if (current === undefined) return ok({ startedAtMs: nowMs, count: 1 });
+  if (current.count >= limit.requests) {
+    return err({ retryAfterSeconds: Math.max(1, Math.ceil((current.startedAtMs + limit.windowMs - nowMs) / 1000)) });
+  }
+  return ok({ startedAtMs: current.startedAtMs, count: current.count + 1 });
 };

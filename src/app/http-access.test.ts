@@ -3,6 +3,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { RateLimit } from '../access/nouns.ts';
 import type { AuthenticateRequest } from '../access/ports.ts';
 import { authenticateTailscale, parseAccessPolicy } from '../access/verbs.ts';
 import { createGTasksMock } from '../integrations/gtasks/mock.ts';
@@ -68,7 +69,12 @@ const call = (name: string, args: Record<string, unknown>) => ({
   params: { name, arguments: args },
 });
 
-const startGated = async (providers: readonly AuthenticateRequest[]) => {
+type GateOptions = {
+  readonly limits?: { readonly client: RateLimit; readonly principal: RateLimit };
+  readonly requireContentLength?: boolean;
+};
+
+const startGated = async (providers: readonly AuthenticateRequest[], options: GateOptions = {}) => {
   if (!POLICY.ok) throw new Error(POLICY.error.message);
   const mocks = { default: createGTasksMock(), work: createGTasksMock(), family: createGTasksMock() };
   const audit: string[] = [];
@@ -86,6 +92,9 @@ const startGated = async (providers: readonly AuthenticateRequest[]) => {
     serverReadOnly: false,
     audit: (line) => audit.push(line),
     now: () => new Date('2026-12-19T06:00:00.000Z'),
+    wwwAuthenticate:
+      'Bearer resource_metadata="https://box.example.ts.net:8443/.well-known/oauth-protected-resource/mcp"',
+    ...(options.limits !== undefined ? { limits: options.limits } : {}),
   });
   const dir = await mkdtemp(join(tmpdir(), 'gtasks-sock-'));
   dirs.push(dir);
@@ -95,6 +104,7 @@ const startGated = async (providers: readonly AuthenticateRequest[]) => {
     socketPath,
     authorize,
     allowedHosts: ['box.example.ts.net:8443'],
+    ...(options.requireContentLength === true ? { requireContentLength: true } : {}),
   });
   running.push(server);
   return { socketPath, audit, mocks };
@@ -236,5 +246,64 @@ describe('Two OAuth issuers side by side, callers named by email (D52, D53)', ()
       await google.close();
       await tsidp.close();
     }
+  });
+});
+
+describe('Public-facing protections at the gate (D56, D57)', () => {
+  const tailscale: AuthenticateRequest = async (r) => authenticateTailscale(r);
+
+  it('limits requests per client address and per person, saying when to retry', async () => {
+    const { socketPath } = await startGated([tailscale], {
+      limits: { client: { requests: 3, windowMs: 60_000 }, principal: { requests: 1, windowMs: 60_000 } },
+    });
+    const from = (addr: string) => ({ ...nick, 'X-Forwarded-For': addr });
+    expect((await post(socketPath, from('203.0.113.1'), call('accounts_list', {}))).status).toBe(200);
+    const second = await post(socketPath, from('203.0.113.2'), call('accounts_list', {}));
+    expect(second.status).toBe(429);
+    expect(second.headers['retry-after']).toBe('60');
+    for (let i = 0; i < 3; i++)
+      await post(socketPath, { 'X-Forwarded-For': '198.51.100.9' }, call('accounts_list', {}));
+    const flood = await post(socketPath, { 'X-Forwarded-For': '198.51.100.9' }, call('accounts_list', {}));
+    expect(flood.status).toBe(429);
+  });
+
+  it('tells a bad token (401, invalid_token) from an issuer that is down (503)', async () => {
+    const bad: AuthenticateRequest = async () => ({ kind: 'rejected', reason: 'bad signature', code: 'invalid' });
+    const down: AuthenticateRequest = async () => ({
+      kind: 'rejected',
+      reason: 'keys unavailable',
+      code: 'unavailable',
+    });
+    const a = await startGated([bad]);
+    const refused = await post(a.socketPath, {}, call('accounts_list', {}));
+    expect(refused.status).toBe(401);
+    expect(refused.headers['www-authenticate']).toContain('error="invalid_token"');
+    const b = await startGated([down]);
+    const unavailable = await post(b.socketPath, {}, call('accounts_list', {}));
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers['retry-after']).toBe('30');
+  });
+
+  it('refuses an oversized body, and in public one of unstated length', async () => {
+    const { socketPath } = await startGated([tailscale], { requireContentLength: true });
+    const huge = await post(socketPath, nick, { pad: 'x'.repeat(1_100_000) });
+    expect(huge.status).toBe(413);
+    const chunked = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          socketPath,
+          method: 'POST',
+          path: '/mcp',
+          headers: { Host: 'box.example.ts.net:8443', 'Transfer-Encoding': 'chunked' },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end('{}');
+    });
+    expect(chunked).toBe(411);
   });
 });

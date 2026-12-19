@@ -1,7 +1,7 @@
-import type { AccessPolicy, AuthRequest, Grant, Principal } from '../access/nouns.ts';
+import type { AccessPolicy, AuthRequest, Grant, Principal, RateLimit, RateWindow } from '../access/nouns.ts';
 import type { AuthenticateRequest } from '../access/ports.ts';
 import { auditLine, grantedAccounts } from '../access/queries.ts';
-import { authorizeAccount, grantFor } from '../access/verbs.ts';
+import { authorizeAccount, grantFor, takeRequest } from '../access/verbs.ts';
 import type { McpToolResult } from '../mcp/nouns.ts';
 import type { McpService } from '../mcp/ports.ts';
 import { err, ok, type Result } from '../shared/types.ts';
@@ -9,10 +9,14 @@ import type { McpAccounts } from './mcp-service.ts';
 
 /** Why an HTTP request was turned away before reaching MCP (D47, D49). */
 export type AccessRefusal = {
-  readonly status: 401 | 403;
+  readonly status: 401 | 403 | 429 | 503;
   readonly message: string;
   readonly wwwAuthenticate?: string;
+  readonly retryAfterSeconds?: number;
 };
+
+/** How many request windows are kept before expired ones are dropped, so the table cannot grow without bound. */
+const MAX_TRACKED_KEYS = 10_000;
 
 /** What an allowed request gets: a service acting for its Principal, and whether every Account it may use is read-only. */
 export type AccessGranted = {
@@ -37,6 +41,19 @@ export type AccessGateDeps = {
   readonly wwwAuthenticate?: string;
   readonly audit: (line: string) => void;
   readonly now: () => Date;
+  /** Per client address (before authentication) and per Principal (after) (D57); unlimited when left out. */
+  readonly limits?: { readonly client: RateLimit; readonly principal: RateLimit };
+};
+
+/**
+ * The address a request came from (D57): on the unix socket, `X-Forwarded-For`, which `tailscale serve` sets
+ * (overwriting any the client sent); otherwise the one local listener.
+ */
+const clientKey = (request: AuthRequest): string => {
+  const forwarded = request.headers['x-forwarded-for']?.split(',')[0]?.trim();
+  return request.listener === 'unix' && forwarded !== undefined && forwarded.length > 0
+    ? `addr:${forwarded}`
+    : `listener:${request.listener}`;
 };
 
 const accountArg = (rawArgs: unknown): string | undefined =>
@@ -100,20 +117,59 @@ const serviceForGrant = (deps: AccessGateDeps, grant: Grant): Result<AccessGrant
  * The HTTP access gate (D47, D49): asks the Auth Providers in order until one decides, maps the Principal to its
  * Grant, and hands back a service that acts only within it. No Principal is a 401; a Principal with no rule is a 403.
  */
-export const createAccessGate =
-  (deps: AccessGateDeps) =>
-  async (request: AuthRequest): Promise<Result<AccessGranted, AccessRefusal>> => {
+export const createAccessGate = (deps: AccessGateDeps) => {
+  const windows = new Map<string, RateWindow>();
+  /** Counts a request for `key` (D57); a refusal says when to retry. */
+  const admit = (key: string, limit: RateLimit | undefined): AccessRefusal | undefined => {
+    if (limit === undefined) return undefined;
+    const nowMs = deps.now().getTime();
+    if (windows.size >= MAX_TRACKED_KEYS) {
+      for (const [k, w] of windows) if (nowMs - w.startedAtMs >= Math.max(limit.windowMs, 60_000)) windows.delete(k);
+    }
+    const taken = takeRequest(windows.get(key), limit, nowMs);
+    if (!taken.ok) {
+      return {
+        status: 429,
+        message: 'Too many requests',
+        retryAfterSeconds: taken.error.retryAfterSeconds,
+      };
+    }
+    windows.set(key, taken.value);
+    return undefined;
+  };
+
+  return async (request: AuthRequest): Promise<Result<AccessGranted, AccessRefusal>> => {
     const challenge = deps.wwwAuthenticate !== undefined ? { wwwAuthenticate: deps.wwwAuthenticate } : {};
+    const busyClient = admit(clientKey(request), deps.limits?.client);
+    if (busyClient !== undefined) return err(busyClient);
     for (const provider of deps.providers) {
       const outcome = await provider(request);
       switch (outcome.kind) {
         case 'not-mine':
           continue;
         case 'rejected':
-          return err({ status: 401, message: `Unauthorized: ${outcome.reason}`, ...challenge });
+          switch (outcome.code) {
+            case 'unavailable':
+              return err({ status: 503, message: `Unavailable: ${outcome.reason}`, retryAfterSeconds: 30 });
+            case 'invalid':
+              return err({
+                status: 401,
+                message: `Unauthorized: ${outcome.reason}`,
+                ...(deps.wwwAuthenticate !== undefined
+                  ? { wwwAuthenticate: `${deps.wwwAuthenticate}, error="invalid_token"` }
+                  : {}),
+              });
+            default:
+              return outcome.code satisfies never;
+          }
         case 'authenticated': {
           const grant = grantFor(deps.policy, outcome.principal);
           if (!grant.ok) return err({ status: 403, message: `Forbidden: ${grant.error.message}` });
+          const busy = admit(
+            `principal:${outcome.principal.provider}:${outcome.principal.subject}`,
+            deps.limits?.principal,
+          );
+          if (busy !== undefined) return err(busy);
           return serviceForGrant(deps, grant.value);
         }
         default:
@@ -122,3 +178,4 @@ export const createAccessGate =
     }
     return err({ status: 401, message: 'Unauthorized: no credentials this server accepts', ...challenge });
   };
+};

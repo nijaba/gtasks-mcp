@@ -110,6 +110,7 @@ npx -y gtasks mcp --http --no-auth --host 127.0.0.1 --port 3000
 | `--host <addr>` | `127.0.0.1` | Bind address (requires `--http`) |
 | `--port <n>` | `3000` | Listen port `1`–`65535` (requires `--http`) |
 | `--socket <path>` | *(off)* | Listen on a unix socket instead of TCP; needed for Tailscale identity (D48) |
+| `--public` | *(off)* | Reachable from the internet through a TLS proxy such as Tailscale Funnel: OAuth only, stricter checks (D55) |
 | `--no-auth` | *(off)* | Serve every caller without an access policy. Without it, `--http` needs `access.json` (D54) |
 | `--read-only` | *(off)* | Hide mutating tools from `tools/list` and refuse all mutations locally |
 
@@ -149,6 +150,11 @@ tailscale serve --bg --https=8443 "unix:$XDG_RUNTIME_DIR/gtasks-mcp/mcp.sock"
 A request with no accepted identity gets `401`, someone not in the policy `403`. Each tool call logs one `audit` line
 (who, tool, account, outcome; never task content). Without `access.json`, `--http` refuses to start unless given
 `--no-auth`, which serves every caller as before.
+
+To open it to the internet through [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), add `--public`. It then
+accepts OAuth only, needs https issuers and a socket or loopback bind, caps tokens at an hour, and requires a stated
+body length. Every gated server limits each address to 300 requests a minute and each person to 120, and refuses
+bodies over 1 MiB (D55–D57).
 
 `oauth` may list several issuers, such as Google and Tailscale's `tsidp`. Each token goes to the issuer it names.
 Callers are named by verified email unless `"subjectClaim": "sub"`. Google's ID tokens carry your OAuth client id
