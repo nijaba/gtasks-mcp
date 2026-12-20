@@ -8,6 +8,7 @@ import {
 import type { AuthenticateRequest } from '../access/ports.ts';
 import { authenticateTailscale, parseAccessPolicy } from '../access/verbs.ts';
 import { type AccountName, DEFAULT_ACCOUNT } from '../auth/nouns.ts';
+import { withLoginHint } from '../auth/queries.ts';
 import { parseAccountName, parseReadOnlyEnv, resolveAccessPolicyPath } from '../auth/verbs.ts';
 import { validateApiBaseUrl } from '../cli/verbs.ts';
 import { nonLoopbackWarning, parseAllowedList } from '../http/queries.ts';
@@ -26,10 +27,30 @@ import {
   protectedResourceMetadata,
   wwwAuthenticateHeader,
 } from '../integrations/oauth-resource/provider.ts';
+import { APP_VERSION, cliCommand } from '../integrations/release/node.ts';
 import type { McpService } from '../mcp/ports.ts';
 import { err, ok, type Result } from '../shared/types.ts';
 import { type AccessGateDeps, createAccessGate } from './http-access.ts';
 import { createMcpService, type McpAccounts } from './mcp-service.ts';
+
+/** Rewrites every error a service returns so its sign-in hint runs this build's CLI for this Account (proposed D63). */
+const withLoginHints = (service: McpService, account: AccountName, cli: string): McpService => {
+  const hint = (message: string): string => withLoginHint(message, account, cli);
+  return {
+    callTool: async (name, rawArgs) => {
+      const result = await service.callTool(name, rawArgs);
+      return result.isError ? { isError: true, text: hint(result.text) } : result;
+    },
+    listTaskResources: async (cursor, pageSize) => {
+      const page = await service.listTaskResources(cursor, pageSize);
+      return page.ok ? page : err({ ...page.error, message: hint(page.error.message) });
+    },
+    readTaskResource: async (uri) => {
+      const content = await service.readTaskResource(uri);
+      return content.ok ? content : err({ ...content.error, message: hint(content.error.message) });
+    },
+  };
+};
 
 export const createLiveMcpService = (
   options: { readonly readOnly?: boolean } = {},
@@ -50,6 +71,7 @@ export const createLiveMcpService = (
   const configuredReadOnly = options.readOnly === true || envReadOnly.value;
 
   const baseUrl = baseUrlRes.value;
+  const cli = cliCommand();
   /** A service acting as one Account, with its own credentials and Access Mode (D30, D43). */
   const serviceForAccount = (
     account: AccountName,
@@ -72,17 +94,21 @@ export const createLiveMcpService = (
         return ok(session.value.accessToken);
       },
     });
-    return createMcpService({
-      gtasks,
-      ...(readOnly ? { readOnly: true } : {}),
-      ...(accounts !== undefined ? { accounts } : {}),
-      ...(account !== DEFAULT_ACCOUNT ? { selfAccount: account } : {}),
-      getAccessMode: async (): Promise<Result<'read-only' | 'read-write', string>> => {
-        const modeRes = await auth.getAccessMode(readOnly);
-        if (!modeRes.ok) return err(modeRes.error.message);
-        return ok(modeRes.value);
-      },
-    });
+    return withLoginHints(
+      createMcpService({
+        gtasks,
+        ...(readOnly ? { readOnly: true } : {}),
+        ...(accounts !== undefined ? { accounts } : {}),
+        ...(account !== DEFAULT_ACCOUNT ? { selfAccount: account } : {}),
+        getAccessMode: async (): Promise<Result<'read-only' | 'read-write', string>> => {
+          const modeRes = await auth.getAccessMode(readOnly);
+          if (!modeRes.ok) return err(modeRes.error.message);
+          return ok(modeRes.value);
+        },
+      }),
+      account,
+      cli,
+    );
   };
 
   const accountLister = createAuthRuntime({
@@ -257,6 +283,9 @@ export const runServerMain = async (argv: readonly string[]): Promise<void> => {
 
   const mode = parsed.value;
   switch (mode.kind) {
+    case 'version':
+      process.stdout.write(`gtasks-mcp ${APP_VERSION}\n`);
+      return;
     case 'stdio':
       await startStdioServer({ ...(mode.readOnly === true ? { readOnly: true } : {}) });
       return;

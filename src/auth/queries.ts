@@ -2,8 +2,10 @@ import { redactSecrets } from '../shared/redact.ts';
 import type { Result } from '../shared/types.ts';
 import {
   type AccessMode,
+  AccountName,
   type AuthError,
   type AuthStatus,
+  DEFAULT_ACCOUNT,
   type OAuthClientConfig,
   type OAuthCredentials,
   TASKS_READONLY_SCOPE,
@@ -85,3 +87,25 @@ export const authStatus = (input: AuthStatusInput): AuthStatus => {
     ...(expiresAt !== undefined ? { expiresAt } : {}),
   };
 };
+
+/** The command that signs an Account in on this server, with this server's own CLI (proposed D63). */
+export const loginCommand = (cli: string, account: AccountName): string =>
+  account === DEFAULT_ACCOUNT
+    ? `${cli} auth login --no-browser`
+    : `${cli} --account ${account} auth login --no-browser`;
+
+const LOGIN_HINT_RE = /`gtasks auth login(?: --account ([^`\s]+))?`/g;
+const REJECTED = 'Google Tasks API rejected credentials.';
+
+/**
+ * Points an error's sign-in hint at this server's CLI and at the Account it is about, and names the Account whose
+ * credentials Google refused (proposed D63). A hint already naming another Account keeps that Account.
+ */
+export const withLoginHint = (message: string, account: AccountName, cli: string): string =>
+  message
+    .replace(
+      LOGIN_HINT_RE,
+      (_hint, named: string | undefined) =>
+        `\`${loginCommand(cli, named === undefined ? account : AccountName(named))}\``,
+    )
+    .replace(REJECTED, `Google Tasks API rejected the credentials of account "${account}".`);
