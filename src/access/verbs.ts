@@ -64,6 +64,7 @@ const issuerSchema = z
     introspectionEndpoint: z.string().url().optional(),
     introspectionClientId: z.string().min(1).optional(),
     introspectionClientSecretFile: z.string().min(1).optional(),
+    offlineAccess: z.boolean().optional(),
   })
   .strict();
 
@@ -143,8 +144,12 @@ export const parseAccessPolicy = (
     ...(entry.introspectionClientSecretFile !== undefined
       ? { introspectionClientSecretFile: entry.introspectionClientSecretFile }
       : {}),
+    ...(entry.offlineAccess === true ? { offlineAccess: true } : {}),
     subjectClaim: entry.subjectClaim ?? 'email',
   }));
+  if (oauth.filter((entry) => entry.offlineAccess === true).length > 1) {
+    return err(invalid('only one issuer may use offlineAccess: this server can stand in for one authorization server'));
+  }
   const google = oauth.find((entry) => entry.tokenCheck === 'google-tokeninfo' && (entry.audiences ?? []).length === 0);
   if (google !== undefined) {
     return err(invalid(`${google.issuer}: google-tokeninfo needs your OAuth client id in "audiences"`));

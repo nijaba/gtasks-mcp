@@ -244,7 +244,9 @@ export const protectedResourceMetadata = (
   configs: readonly [OAuthResourceConfig, ...OAuthResourceConfig[]],
 ): ProtectedResourceMetadata => ({
   resource: configs[0].resource,
-  authorization_servers: configs.map((config) => config.issuer),
+  authorization_servers: configs.map((config) =>
+    config.offlineAccess === true ? new URL(config.resource).origin : config.issuer,
+  ),
   bearer_methods_supported: ['header'],
   // MCP clients ask for these scopes (D59); Google refuses a sign-in that names none.
   scopes_supported: [
@@ -255,6 +257,29 @@ export const protectedResourceMetadata = (
     ),
   ],
 });
+
+/**
+ * The issuer's metadata, re-published by this server as its own (proposed D64): `issuer` becomes this server's origin
+ * (RFC 8414 §3.3: it must match where it was fetched) and `authorization_endpoint` asks for a refresh token. Every
+ * other endpoint stays the issuer's, so the client signs in with, and gets its tokens from, the issuer itself.
+ */
+export const offlineAuthorizationServerMetadata = (
+  issuerMetadata: unknown,
+  selfIssuer: string,
+): Result<Record<string, unknown>, string> => {
+  if (typeof issuerMetadata !== 'object' || issuerMetadata === null || Array.isArray(issuerMetadata)) {
+    return err('issuer metadata is not an object');
+  }
+  const metadata: Record<string, unknown> = { ...issuerMetadata };
+  const endpoint = metadata.authorization_endpoint;
+  if (typeof endpoint !== 'string' || !URL.canParse(endpoint) || !isHttps(endpoint)) {
+    return err('issuer metadata has no https authorization_endpoint');
+  }
+  const authorize = new URL(endpoint);
+  authorize.searchParams.set('access_type', 'offline');
+  authorize.searchParams.set('prompt', 'consent');
+  return ok({ ...metadata, issuer: selfIssuer, authorization_endpoint: authorize.toString() });
+};
 
 const quoted = (value: string): string => `"${value.replace(/["\\]/g, '\\$&')}"`;
 

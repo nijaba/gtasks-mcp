@@ -35,6 +35,14 @@ export type StartStreamableHttpOptions = {
   readonly requireContentLength?: boolean;
   /** An RFC 9728 Protected Resource Metadata document, served on GET at `path` without authentication (D50). */
   readonly resourceMetadata?: { readonly path: string; readonly body: unknown };
+  /**
+   * RFC 8414 Authorization Server Metadata this server publishes as its own (proposed D64), served on GET at each of
+   * `paths` without authentication; a body it cannot build is `502`.
+   */
+  readonly authorizationServerMetadata?: {
+    readonly paths: readonly string[];
+    readonly body: () => Promise<Result<unknown, string>>;
+  };
 };
 
 export type RunningHttpMcpServer = {
@@ -71,6 +79,23 @@ export const startStreamableHttpServer = (options: StartStreamableHttpOptions): 
       ) {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'max-age=300' });
         res.end(JSON.stringify(options.resourceMetadata.body));
+        return;
+      }
+      const asMetadata = options.authorizationServerMetadata;
+      if (
+        asMetadata !== undefined &&
+        req.method === 'GET' &&
+        asMetadata.paths.includes((req.url ?? '').split('?')[0] ?? '')
+      ) {
+        void asMetadata.body().then((body) => {
+          if (body.ok) {
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'max-age=300' });
+            res.end(JSON.stringify(body.value));
+          } else {
+            res.writeHead(502, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'authorization server metadata unavailable' }));
+          }
+        });
         return;
       }
       const headers = flattenIncomingHeaders(req.headers);

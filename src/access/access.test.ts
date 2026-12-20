@@ -175,3 +175,22 @@ describe('Opaque-token issuers in the policy (D58)', () => {
     expect(parse({ ...t, introspectionClientId: 'x', introspectionClientSecretFile: '/s' })).toBe('ok');
   });
 });
+
+describe('offlineAccess in the policy (proposed D64)', () => {
+  it('is kept on an issuer, and only one issuer may set it', () => {
+    const g = {
+      issuer: 'https://accounts.google.com',
+      resource: 'https://a/mcp',
+      tokenCheck: 'google-tokeninfo',
+      audiences: ['cid'],
+      offlineAccess: true,
+    };
+    const one = parseAccessPolicy(JSON.stringify({ providers: { oauth: g }, principals: [] }), isAccountName);
+    expect(one.ok && one.value.oauth[0]?.offlineAccess).toBe(true);
+    const two = parseAccessPolicy(
+      JSON.stringify({ providers: { oauth: [g, { ...g, issuer: 'https://other' }] }, principals: [] }),
+      isAccountName,
+    );
+    expect(two.ok ? 'ok' : two.error.message).toContain('only one issuer may use offlineAccess');
+  });
+});

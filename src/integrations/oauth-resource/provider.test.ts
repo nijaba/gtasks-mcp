@@ -7,6 +7,7 @@ import {
   createOAuthBearerProvider,
   discoveryUrls,
   JWKS_REFETCH_MIN_INTERVAL_MS,
+  offlineAuthorizationServerMetadata,
   protectedResourceMetadata,
   wwwAuthenticateHeader,
 } from './provider.ts';
@@ -354,6 +355,35 @@ describe('protectedResourceMetadata and wwwAuthenticateHeader', () => {
       bearer_methods_supported: ['header'],
       scopes_supported: ['openid', 'email'],
     });
+  });
+
+  test('an offlineAccess issuer is published as this server (proposed D64)', () => {
+    const doc = protectedResourceMetadata([
+      { issuer: 'https://accounts.google.com', resource: RESOURCE, subjectClaim: 'email', offlineAccess: true },
+    ]);
+    expect(doc.authorization_servers).toEqual(['https://mcp.example.test']);
+  });
+
+  test("this server's metadata is the issuer's, asking for a refresh token (proposed D64)", () => {
+    const google = {
+      issuer: 'https://accounts.google.com',
+      authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+      token_endpoint: 'https://oauth2.googleapis.com/token',
+      code_challenge_methods_supported: ['plain', 'S256'],
+    };
+    expect(offlineAuthorizationServerMetadata(google, 'https://mcp.example.test')).toEqual({
+      ok: true,
+      value: {
+        ...google,
+        issuer: 'https://mcp.example.test',
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent',
+      },
+    });
+    expect(offlineAuthorizationServerMetadata({ issuer: 'x' }, 'https://s').ok).toBe(false);
+    expect(offlineAuthorizationServerMetadata({ authorization_endpoint: 'http://insecure/auth' }, 'https://s').ok).toBe(
+      false,
+    );
+    expect(offlineAuthorizationServerMetadata(['not', 'an', 'object'], 'https://s').ok).toBe(false);
   });
 
   test('WWW-Authenticate without and with an error', () => {

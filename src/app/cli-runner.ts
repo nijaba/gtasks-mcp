@@ -1,9 +1,10 @@
 import type { AccountName } from '../auth/nouns.ts';
 import { parseAccountName } from '../auth/verbs.ts';
-import { CLI_VERSION, type CliRunResult } from '../cli/nouns.ts';
+import type { CliRunResult } from '../cli/nouns.ts';
 import { formatCliHelp, formatJsonOutput } from '../cli/queries.ts';
 import { parseCliArgs } from '../cli/verbs.ts';
 import type { AuthRuntime } from '../integrations/oauth/runtime.ts';
+import { APP_VERSION } from '../integrations/release/node.ts';
 import { err, ok, type Result, type TaskListId } from '../shared/types.ts';
 import { formatTaskListDetail, formatTaskListPage } from '../tasklists/queries.ts';
 import {
@@ -91,7 +92,7 @@ export const runCliCommand = async (argv: readonly string[], deps: CliRunnerDeps
     case 'help':
       return okOut(formatCliHelp());
     case 'version':
-      return okOut(`gtasks ${CLI_VERSION}`);
+      return okOut(`gtasks ${APP_VERSION}`);
 
     case 'auth-status': {
       const statusRes = await deps.auth.getStatus(cmd.readOnly === true);

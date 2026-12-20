@@ -80,6 +80,13 @@ export type OAuthResourceConfig = {
    * Principal is named by email, else `openid`.
    */
   readonly scopes?: readonly string[];
+  /**
+   * Publish this server as the authorization server for this issuer (proposed D64): the resource metadata names this
+   * server's origin, which serves the issuer's own metadata with an `authorization_endpoint` that asks for a refresh
+   * token (`access_type=offline&prompt=consent`), so clients keep their sign-in past an hour without a metadata
+   * override of their own.
+   */
+  readonly offlineAccess?: boolean;
   /** Refuse an `http:` issuer, resource or key URL (D55). */
   readonly requireHttps?: boolean;
   /** Refuse tokens without `iat` or living longer than this from `iat` to `exp` (D56). */

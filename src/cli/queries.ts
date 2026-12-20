@@ -45,3 +45,13 @@ export const formatCliHelp = (): string =>
 
 /** Serializes any structured value as pretty 2-space JSON (D10, D29). */
 export const formatJsonOutput = (value: unknown): string => JSON.stringify(value, null, 2);
+
+/**
+ * The version a build reports (proposed D62): the package version, plus the git commit it was built from when a
+ * deploy wrote a `.release` file (`sha=<commit>` line) beside it, as semver build metadata: `2.0.0+5152ca517081`.
+ */
+export const releaseVersion = (base: string, releaseFile: string | undefined): string => {
+  const line = releaseFile?.split('\n').find((l) => l.startsWith('sha='));
+  const sha = line?.slice('sha='.length).trim() ?? '';
+  return /^[0-9a-f]{7,40}$/.test(sha) ? `${base}+${sha.slice(0, 12)}` : base;
+};

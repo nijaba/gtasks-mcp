@@ -73,6 +73,24 @@ MCP tools act on `default` unless given `"account": "work"`; `accounts_list` sho
 
 Headless MCP servers (`gtasks-mcp` over `stdio` or `--http`) proactively refresh expired access tokens without clobbering your `refresh_token`, and never auto-launch a browser.
 
+### Signing an account in again on a deployed server
+
+When Google refuses an account's credentials, tool calls fail with an error that names the account and gives the
+command for the build that is running, such as
+`node ~/.local/share/gtasks-mcp/current/dist/cli.js --account work auth login --no-browser`. Run that command on the
+server, not `npx gtasks` (the npm package of that name may be another build). The running server reads credential
+files on every call, so it needs no restart afterwards.
+
+The command prints a Google URL whose `redirect_uri` is `http://127.0.0.1:<port>/oauth2callback`, on a random port,
+and waits two minutes. On a headless server, open the URL in a browser elsewhere and finish in one of two ways:
+
+- **Paste the redirect back:** the browser ends on a page that will not load. Copy its whole address and run
+  `curl -s '<that address>'` on the server.
+- **Forward the port** before opening the URL: `ssh -N -L <port>:127.0.0.1:<port> <server>`.
+
+`gtasks --version` and `gtasks-mcp --version` (and the MCP `serverInfo.version`) end in the deployed commit, as in
+`2.0.0+5152ca517081`, when the release has a `.release` file (proposed D62).
+
 ## Installation
 
 ### As an MCP server (`stdio`)
@@ -160,6 +178,18 @@ bodies over 1 MiB (D55–D57).
 Callers are named by verified email unless `"subjectClaim": "sub"`. Google's and tsidp's access tokens are opaque: set `"tokenCheck": "google-tokeninfo"` (Google) or
 `"introspection"` (tsidp, RFC 7662) on that issuer and the server asks the issuer about each token (D58). Google's ID tokens carry your OAuth client id
 rather than this server's URL, so list it in `"audiences"`.
+
+Keep the server's own client (the one in `gcp-oauth.keys.json`) alone in a Google Cloud project of its own, and give
+every MCP client's sign-in (Claude Code, claude.ai connectors) a client in a different project. Google keeps one
+grant per person per project, shared by every client in it: when a person approves any other client in the server's
+project (`prompt=consent`, asking only for `openid email`), that new grant replaces the one the server's Google Tasks
+sign-in depends on, and the server's refresh token for that person fails with `invalid_grant`. A second client in the
+same project does not help. List each MCP client's id in `"audiences"`.
+
+Google gives an MCP client no refresh token unless the sign-in asks for one, so its sign-in lasts an hour. Set
+`"offlineAccess": true` on the Google issuer and the server publishes its own
+`/.well-known/oauth-authorization-server`: Google's metadata, whose sign-in URL adds
+`access_type=offline&prompt=consent` (proposed D64). Only one issuer may set it.
 
 ### As a local CLI (`gtasks`)
 

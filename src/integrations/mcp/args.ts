@@ -2,6 +2,7 @@ import { DEFAULT_HTTP_HOST, DEFAULT_HTTP_PORT } from '../../http/nouns.ts';
 import { err, ok, type Result } from '../../shared/types.ts';
 
 export type ServerMode =
+  | { readonly kind: 'version' }
   | { readonly kind: 'stdio'; readonly readOnly?: boolean }
   | {
       readonly kind: 'http';
@@ -20,6 +21,7 @@ const PORT_DIGITS_RE = /^\d+$/;
 
 /** Parses `gtasks-mcp` startup flags (`stdio` by default, or `--http [--host <addr>] [--port <n> | --socket <path>] [--no-auth | --public] [--read-only]`) (D12, D26, D30, D48, D54, D55). */
 export const parseServerArgs = (argv: readonly string[]): Result<ServerMode, string> => {
+  if (argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v')) return ok({ kind: 'version' });
   let httpMode = false;
   let readOnly = false;
   let host: string | undefined;
