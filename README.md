@@ -161,10 +161,12 @@ Callers are named by verified email unless `"subjectClaim": "sub"`. Google's and
 `"introspection"` (tsidp, RFC 7662) on that issuer and the server asks the issuer about each token (D58). Google's ID tokens carry your OAuth client id
 rather than this server's URL, so list it in `"audiences"`.
 
-Give MCP clients their own OAuth client: never the one in `gcp-oauth.keys.json` that the server uses for its own
-Google Tasks sign-ins. When one person approves the same client again (an MCP client signing in with
-`prompt=consent`), Google can revoke that person's earlier grant on it, so each sign-in may break the other. Create a
-second **Desktop app** client in the same project for the MCP client and list its id in `"audiences"`.
+Give MCP clients' sign-ins their own Google Cloud project, never the project holding the client in
+`gcp-oauth.keys.json` that the server uses for its own Google Tasks sign-ins. Google keeps one grant per person per
+project, shared by every client in it, so a person approving an MCP client there (`prompt=consent`, asking only for
+`openid email`) replaces the grant the server's Google Tasks sign-in depends on, and the server's refresh token for
+that person stops working. Create a **Desktop app** client in a separate project for the MCP client and list its id
+in `"audiences"`.
 
 Google gives an MCP client no refresh token unless the sign-in asks for one, so its sign-in lasts an hour. Set
 `"offlineAccess": true` on the Google issuer and the server publishes its own
