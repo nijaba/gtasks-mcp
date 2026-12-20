@@ -24,6 +24,9 @@ import { createAuthRuntime } from '../integrations/oauth/runtime.ts';
 import { createGoogleTokeninfoProvider, createIntrospectionProvider } from '../integrations/oauth-resource/opaque.ts';
 import {
   createOAuthBearerProvider,
+  discoveryUrls,
+  fetchJson,
+  offlineAuthorizationServerMetadata,
   protectedResourceMetadata,
   wwwAuthenticateHeader,
 } from '../integrations/oauth-resource/provider.ts';
@@ -166,6 +169,10 @@ const loadAccessGate = async (
     | {
         readonly authorize: ReturnType<typeof createAccessGate>;
         readonly resourceMetadata?: { readonly path: string; readonly body: unknown };
+        readonly authorizationServerMetadata?: {
+          readonly paths: readonly string[];
+          readonly body: () => Promise<Result<unknown, string>>;
+        };
       }
     | undefined,
     string
@@ -242,12 +249,43 @@ const loadAccessGate = async (
     now: () => new Date(),
     limits: { client: CLIENT_RATE_LIMIT, principal: PRINCIPAL_RATE_LIMIT },
   });
+  const offline = issuers.find((c) => c.offlineAccess === true);
   return ok({
     authorize,
     ...(metadata !== undefined && firstIssuer !== undefined
       ? { resourceMetadata: { path: metadata.path, body: protectedResourceMetadata([firstIssuer, ...otherIssuers]) } }
       : {}),
+    ...(offline !== undefined ? { authorizationServerMetadata: offlineMetadataRoute(offline) } : {}),
   });
+};
+
+/** How long the issuer's metadata is reused before it is fetched again (proposed D64). */
+const ISSUER_METADATA_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * This server's own Authorization Server Metadata (proposed D64), built from the issuer's, fetched on first use and
+ * kept for an hour. Served only at the RFC 8414 name: as OpenID Connect discovery it would promise ID tokens this
+ * server does not issue.
+ */
+const offlineMetadataRoute = (
+  config: OAuthResourceConfig,
+): { readonly paths: readonly string[]; readonly body: () => Promise<Result<unknown, string>> } => {
+  const self = new URL(config.resource).origin;
+  let cached: { readonly at: number; readonly body: Record<string, unknown> } | undefined;
+  const body = async (): Promise<Result<unknown, string>> => {
+    const now = Date.now();
+    if (cached !== undefined && now - cached.at < ISSUER_METADATA_TTL_MS) return ok(cached.body);
+    for (const url of discoveryUrls(config.issuer)) {
+      const fetched = await fetchJson(fetch, url);
+      if (!fetched.ok) continue;
+      const built = offlineAuthorizationServerMetadata(fetched.value, self);
+      if (!built.ok) return built;
+      cached = { at: now, body: built.value };
+      return ok(built.value);
+    }
+    return err(`cannot fetch ${config.issuer} metadata`);
+  };
+  return { paths: ['/.well-known/oauth-authorization-server'], body };
 };
 
 /**
@@ -324,6 +362,9 @@ export const runServerMain = async (argv: readonly string[]): Promise<void> => {
         ...(mode.public === true ? { requireContentLength: true } : {}),
         ...(gate.value !== undefined ? { authorize: gate.value.authorize } : {}),
         ...(gate.value?.resourceMetadata !== undefined ? { resourceMetadata: gate.value.resourceMetadata } : {}),
+        ...(gate.value?.authorizationServerMetadata !== undefined
+          ? { authorizationServerMetadata: gate.value.authorizationServerMetadata }
+          : {}),
         ...(live.value.readOnly ? { readOnly: true } : {}),
         ...(allowedHosts.length > 0 ? { allowedHosts } : {}),
         ...(allowedOrigins.length > 0 ? { allowedOrigins } : {}),
