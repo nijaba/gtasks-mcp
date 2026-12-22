@@ -37,7 +37,7 @@ build() {
   (
     cd "$tmp"
     "$BUN" install --frozen-lockfile >&2
-    "$BUN" run build >&2
+    GTASKS_BUILD_COMMIT="${sha:0:12}" "$BUN" run build >&2  # shown by --version (D45)
     rm -rf node_modules
     "$BUN" install --frozen-lockfile --production >&2
     node dist/cli.js --version >&2
