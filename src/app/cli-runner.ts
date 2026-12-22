@@ -1,3 +1,5 @@
+import { type AccountName, DEFAULT_ACCOUNT } from '../auth/nouns.ts';
+import { parseAccountName } from '../auth/verbs.ts';
 import { CLI_VERSION, type CliRunResult } from '../cli/nouns.ts';
 import { formatCliHelp, formatJsonOutput } from '../cli/queries.ts';
 import { parseCliArgs } from '../cli/verbs.ts';
@@ -12,8 +14,7 @@ import {
   validateListTaskListsRequest,
   validateUpdateTaskListRequest,
 } from '../tasklists/verbs.ts';
-import { MAX_SEARCH_SCAN_PAGES, type Task } from '../tasks/nouns.ts';
-import { filterTasksByQuery, formatSearchResult, formatTaskDetail, formatTaskPage } from '../tasks/queries.ts';
+import { formatSearchResult, formatTaskDetail, formatTaskPage } from '../tasks/queries.ts';
 import {
   mapTaskApiError,
   validateClearTasksRequest,
@@ -25,16 +26,22 @@ import {
   validateSearchTasksRequest,
   validateUpdateTaskRequest,
 } from '../tasks/verbs.ts';
+import { readAllListsPage } from './all-lists-page.ts';
 import type { GTasksClientPorts } from './mcp-service.ts';
+import { searchTasks } from './search-tasks.ts';
 
 export type CliRunnerDeps = {
   readonly auth: Pick<AuthRuntime, 'getStatus' | 'getAccessMode' | 'login' | 'logout'>;
   readonly gtasks: GTasksClientPorts;
+  readonly account?: AccountName;
   readonly onAuthUrl?: (authUrl: string) => void;
 };
 
 const okOut = (stdout: string): CliRunResult => ({ exitCode: 0, stdout, stderr: '' });
-const errOut = (stderr: string): CliRunResult => ({ exitCode: 1, stdout: '', stderr });
+const formatAccountError = (stderr: string, account?: AccountName): string =>
+  account !== undefined && account !== DEFAULT_ACCOUNT
+    ? stderr.replaceAll('`gtasks auth login`', `\`gtasks auth login --account ${account}\``)
+    : stderr;
 
 const CLI_MUTATING_OPS: Readonly<Partial<Record<string, string>>> = {
   'lists-create': 'tasklists_create',
@@ -52,6 +59,11 @@ const CLI_MUTATING_OPS: Readonly<Partial<Record<string, string>>> = {
  * Shared by the DD harness (`run-cli`) and the real `src/cli.ts` binary.
  */
 export const runCliCommand = async (argv: readonly string[], deps: CliRunnerDeps): Promise<CliRunResult> => {
+  const errOut = (stderr: string): CliRunResult => ({
+    exitCode: 1,
+    stdout: '',
+    stderr: formatAccountError(stderr, deps.account),
+  });
   const parsed = parseCliArgs(argv);
   if (!parsed.ok) return errOut(parsed.error);
 
@@ -100,6 +112,7 @@ export const runCliCommand = async (argv: readonly string[], deps: CliRunnerDeps
         ...(status.configSource !== undefined ? [`configSource: ${status.configSource}`] : []),
         ...(status.configError !== undefined ? [`configError: ${status.configError}`] : []),
         `authenticated: ${status.authenticated}`,
+        ...(status.account !== undefined ? [`account: ${status.account}`] : []),
         `credentialsPath: ${status.credentialsPath}`,
         ...(status.credentialsError !== undefined ? [`credentialsError: ${status.credentialsError}`] : []),
         `accessMode: ${status.accessMode}`,
@@ -208,19 +221,15 @@ export const runCliCommand = async (argv: readonly string[], deps: CliRunnerDeps
         case 'all-lists': {
           const listsRes = await listAllTaskLists();
           if (!listsRes.ok) return errOut(listsRes.error);
-          const combined: Task[] = [];
-          for (const list of listsRes.value) {
-            const remaining = req.maxResults - combined.length;
-            if (remaining <= 0) break;
-            const page = await deps.gtasks.listTasks({
-              ...req,
-              taskListId: list.id,
-              maxResults: remaining,
-            });
-            if (!page.ok) return errOut(mapTaskApiError(page.error, list.id, 'task-list').message);
-            combined.push(...page.value.items);
+          const page = await readAllListsPage(req, listsRes.value, deps.gtasks.listTasks);
+          if (!page.ok) {
+            return errOut(
+              page.error.kind === 'api'
+                ? mapTaskApiError(page.error.error, page.error.taskListId, 'task-list').message
+                : `Task list ${page.error.taskListId} is gone since the previous page: start again without --page-token`,
+            );
           }
-          const resultPage = { items: combined };
+          const resultPage = page.value;
           return okOut(
             cmd.json ? formatJsonOutput(resultPage) : formatTaskPage(resultPage, { includeListId: true }).join('\n'),
           );
@@ -252,73 +261,23 @@ export const runCliCommand = async (argv: readonly string[], deps: CliRunnerDeps
       if (!validated.ok) return errOut(validated.error.message);
       const req = validated.value;
 
-      const collectInList = async (
-        listId: TaskListId,
-        remaining: number,
-      ): Promise<Result<{ readonly items: readonly Task[]; readonly truncated: boolean }, string>> => {
-        const matched: Task[] = [];
-        let pageToken: string | undefined;
-        let truncated = false;
-        for (let pageIdx = 0; pageIdx < MAX_SEARCH_SCAN_PAGES; pageIdx++) {
-          const page = await deps.gtasks.listTasks({
-            taskListId: listId,
-            maxResults: 100,
-            showCompleted: req.includeCompleted,
-            showHidden: req.includeCompleted,
-            showDeleted: false,
-            showAssigned: false,
-            ...(pageToken !== undefined ? { pageToken } : {}),
-          });
-          if (!page.ok) return err(mapTaskApiError(page.error, listId, 'task-list').message);
-          matched.push(...filterTasksByQuery(page.value.items, req.query, remaining - matched.length));
-          if (matched.length >= remaining || page.value.nextPageToken === undefined) break;
-          if (pageIdx === MAX_SEARCH_SCAN_PAGES - 1) {
-            truncated = true;
-            break;
-          }
-          pageToken = page.value.nextPageToken;
-        }
-        return ok({ items: matched, truncated });
-      };
-
-      switch (req.kind) {
-        case 'single-list': {
-          const matched = await collectInList(req.taskListId, req.maxResults);
-          if (!matched.ok) return errOut(matched.error);
-          const searchResult = {
-            query: req.query,
-            items: matched.value.items,
-            ...(matched.value.truncated ? { truncated: true } : {}),
-          };
-          return okOut(cmd.json ? formatJsonOutput(searchResult) : formatSearchResult(searchResult).join('\n'));
-        }
-        case 'all-lists': {
-          const listsRes = await listAllTaskLists();
-          if (!listsRes.ok) return errOut(listsRes.error);
-          const matched: Task[] = [];
-          let truncated = false;
-          for (const list of listsRes.value) {
-            const remaining = req.maxResults - matched.length;
-            if (remaining <= 0) break;
-            const listMatches = await collectInList(list.id, remaining);
-            if (!listMatches.ok) return errOut(listMatches.error);
-            matched.push(...listMatches.value.items);
-            if (listMatches.value.truncated) truncated = true;
-          }
-          const searchResult = {
-            query: req.query,
-            items: matched,
-            ...(truncated ? { truncated: true } : {}),
-          };
-          return okOut(
-            cmd.json
-              ? formatJsonOutput(searchResult)
-              : formatSearchResult(searchResult, { includeListId: true }).join('\n'),
-          );
-        }
-        default:
-          return req satisfies never;
+      let lists: readonly { readonly id: TaskListId }[] = [];
+      if (req.kind === 'all-lists') {
+        const listsRes = await listAllTaskLists();
+        if (!listsRes.ok) return errOut(listsRes.error);
+        lists = listsRes.value;
       }
+      const found = await searchTasks(req, lists, deps.gtasks.listTasks);
+      if (!found.ok) return errOut(mapTaskApiError(found.error.error, found.error.taskListId, 'task-list').message);
+      return okOut(
+        cmd.json
+          ? formatJsonOutput({
+              query: found.value.query,
+              items: found.value.items,
+              ...(found.value.truncated !== undefined ? { truncated: true, stoppedBy: found.value.truncated } : {}),
+            })
+          : formatSearchResult(found.value, { includeListId: req.kind === 'all-lists' }).join('\n'),
+      );
     }
 
     case 'tasks-create': {
@@ -327,6 +286,7 @@ export const runCliCommand = async (argv: readonly string[], deps: CliRunnerDeps
         ...(cmd.taskListId !== undefined ? { taskListId: cmd.taskListId } : {}),
         ...(cmd.notes !== undefined ? { notes: cmd.notes } : {}),
         ...(cmd.due !== undefined ? { due: cmd.due } : {}),
+        ...(cmd.deadline !== undefined ? { deadline: cmd.deadline } : {}),
         ...(cmd.parent !== undefined ? { parent: cmd.parent } : {}),
         ...(cmd.previous !== undefined ? { previous: cmd.previous } : {}),
       });
@@ -345,6 +305,7 @@ export const runCliCommand = async (argv: readonly string[], deps: CliRunnerDeps
         ...(cmd.title !== undefined ? { title: cmd.title } : {}),
         ...(cmd.notes !== undefined ? { notes: cmd.notes } : {}),
         ...(cmd.due !== undefined ? { due: cmd.due } : {}),
+        ...(cmd.deadline !== undefined ? { deadline: cmd.deadline } : {}),
         ...(cmd.status !== undefined ? { status: cmd.status } : {}),
       });
       if (!validated.ok) return errOut(validated.error.message);
@@ -409,4 +370,35 @@ export const runCliCommand = async (argv: readonly string[], deps: CliRunnerDeps
     default:
       return cmd satisfies never;
   }
+};
+
+/**
+ * Takes `--account <name>` (or `--account=<name>`) out of the arguments, anywhere among them, so every `gtasks`
+ * command can act as a named Account (D43).
+ */
+export const splitAccountFlag = (
+  argv: readonly string[],
+): Result<{ readonly account?: AccountName; readonly argv: readonly string[] }, string> => {
+  const rest: string[] = [];
+  let raw: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    if (arg === '--') {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    if (arg === '--account' || arg.startsWith('--account=')) {
+      const value = arg === '--account' ? argv[++i] : arg.slice('--account='.length);
+      if (value === undefined || value.length === 0) return err('--account needs a name');
+      if (raw !== undefined) return err('--account given more than once');
+      raw = value;
+      continue;
+    }
+    rest.push(arg);
+  }
+  if (raw === undefined) return ok({ argv: rest });
+  const account = parseAccountName(raw);
+  if (!account.ok) return err(account.error.message);
+  return ok({ account: account.value, argv: rest });
 };

@@ -13,8 +13,8 @@
 
 ### Highlights
 - **Three form factors over one core:** MCP `stdio` (`gtasks-mcp`), stateless MCP `2025-11-25` Streamable HTTP (`gtasks-mcp --http`), and a full local CLI (`gtasks auth|lists|tasks` with human-readable text or `--json`).
-- **Full Google Tasks API v1 coverage:** 13 Terminology-aligned tools covering full Task List CRUD (`@default` delete-guarded), Task CRUD, search, clear, `tasks_move` (reordering, cross-list moves, and 1-level subtasks), server-side list filters (`dueMin`, `dueMax`, `showAssigned`, `showDeleted`), `webViewLink`, and `assignmentInfo`.
-- **Defense-in-depth Read-Only Mode:** pass `--read-only`, set `GTASKS_READ_ONLY=true`, or log in with `gtasks auth login --read-only` (`https://www.googleapis.com/auth/tasks.readonly`) to hide mutating MCP tools and block all 8 mutations locally before any API call across MCP and CLI.
+- **Full Google Tasks API v1 coverage:** 19 Terminology-aligned tools covering full Task List CRUD (`@default` delete-guarded), Task CRUD, search, outline tree, subtask orchestration (`tasks_move_tree`, `tasks_complete_tree`, `tasks_create_many`), `tasks_undelete`, clear, `tasks_move`, calendar `due` & `deadline`, server-side list filters (`dueMin`, `dueMax`, `showAssigned`, `showDeleted`), `webViewLink`, `assignmentInfo`, and multi-account (`accounts_list`).
+- **Defense-in-depth Read-Only Mode:** pass `--read-only`, set `GTASKS_READ_ONLY=true`, or log in with `gtasks auth login --read-only` (`https://www.googleapis.com/auth/tasks.readonly`) to hide mutating MCP tools and block all 12 mutations locally before any API call across MCP and CLI.
 - **Minimal dependency footprint:** replaced `googleapis` and `@google-cloud/local-auth` with `google-auth-library`, Zod, native `fetch`, and `@modelcontextprotocol/sdk` `1.32+`, clearing legacy Dependabot CVEs and fixing Windows/spaces-in-path credential bugs.
 - **Cross-vendor MCP `2025-11-25` conformance:** strict `additionalProperties: false`, flat JSON Schemas, accurate `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` annotations, lazy auth on tool/resource calls, and O(1) Task Resources (`gtasks:///lists/<taskListId>/tasks/<taskId>`).
 
@@ -60,7 +60,38 @@ npx gtasks auth status
 npx gtasks auth logout
 ```
 
+### Several Google accounts
+
+Sign in more accounts under names of your choice; the first sign-in stays the `default` account:
+
+```bash
+npx gtasks auth login --account work      # saved as ~/.config/gtasks-mcp/accounts/work.json
+npx gtasks tasks list --account work      # --account works on every gtasks command
+```
+
+MCP tools act on `default` unless given `"account": "work"`; `accounts_list` shows the signed-in accounts.
+
 Headless MCP servers (`gtasks-mcp` over `stdio` or `--http`) proactively refresh expired access tokens without clobbering your `refresh_token`, and never auto-launch a browser.
+
+> **OAuth Cloud Project Tip:** Give `gtasks-mcp` its own dedicated Google Cloud project. Google binds OAuth consent grants to the Cloud project / OAuth consent screen rather than strictly per Client ID, so signing in to another OAuth client in the same project (such as an authenticating reverse proxy) can overwrite or revoke `gtasks-mcp`'s refresh token (`invalid_grant`). Also publish the consent screen (or set it to Internal on Google Workspace) if you want refresh tokens that don't expire every 7 days in Google's `Testing` mode.
+
+### Signing an account in again on a deployed server
+
+When Google refuses an account's credentials, tool calls fail with an error that names the account and gives the
+command for the build that is running, such as
+`node ~/.local/share/gtasks-mcp/current/dist/cli.js --account work auth login --no-browser`. Run that command on the
+server, not `npx gtasks` (the npm package of that name may be another build). The running server reads credential
+files on every call, so it needs no restart afterwards.
+
+The command prints a Google URL whose `redirect_uri` is `http://127.0.0.1:<port>/oauth2callback`, on a random port,
+and waits two minutes. On a headless server, open the URL in a browser elsewhere and finish in one of two ways:
+
+- **Paste the redirect back:** the browser ends on a page that will not load. Copy its whole address and run
+  `curl -s '<that address>'` on the server.
+- **Forward the port** before opening the URL: `ssh -N -L <port>:127.0.0.1:<port> <server>`.
+
+`gtasks --version` and `gtasks-mcp --version` (and the MCP `serverInfo.version`) end in the deployed commit, as in
+`2.1.0+5152ca517081`, when the build was given it: `GTASKS_BUILD_COMMIT=$(git rev-parse HEAD) bun run build` (D45).
 
 ## Installation
 
@@ -90,7 +121,7 @@ claude mcp add gtasks -- npx -y gtasks mcp
 Start the stateless Streamable HTTP server (defaults to `127.0.0.1:3000` on `POST /mcp`):
 
 ```bash
-npx -y gtasks mcp --http --host 127.0.0.1 --port 3000
+npx -y gtasks mcp --http --no-auth --host 127.0.0.1 --port 3000
 ```
 
 | Flag | Default | Description |
@@ -98,15 +129,69 @@ npx -y gtasks mcp --http --host 127.0.0.1 --port 3000
 | `--http` | *(off — uses `stdio`)* | Enable stateless MCP `2025-11-25` Streamable HTTP transport on `POST /mcp` |
 | `--host <addr>` | `127.0.0.1` | Bind address (requires `--http`) |
 | `--port <n>` | `3000` | Listen port `1`–`65535` (requires `--http`) |
+| `--socket <path>` | *(off)* | Listen on a unix socket instead of TCP; needed for Tailscale identity (D48) |
+| `--public` | *(off)* | Reachable from the internet through a TLS proxy such as Tailscale Funnel: OAuth only, stricter checks (D55) |
+| `--no-auth` | *(off)* | Serve every caller without an access policy. Without it, `--http` needs `access.json` (D54) |
 | `--read-only` | *(off)* | Hide mutating tools from `tools/list` and refuse all mutations locally |
 
-Loopback listeners validate `Host` and `Origin` headers against loopback hosts (`403` on mismatch to block DNS rebinding). Unknown paths (including legacy `/sse`) return `404`, and non-`POST` methods on `/mcp` return `405` (`Allow: POST`). Non-loopback binds warn on `stderr` and honor `GTASKS_ALLOWED_HOSTS` / `GTASKS_ALLOWED_ORIGINS`.
+Loopback listeners validate `Host` and `Origin` headers against loopback hosts (`403` on mismatch to block DNS rebinding). Unknown paths (including legacy `/sse`) return `404`, and non-`POST` methods on `/mcp` return `405` (`Allow: POST`). Non-loopback binds warn on `stderr` and honor `GTASKS_ALLOWED_HOSTS` / `GTASKS_ALLOWED_ORIGINS`. Loopback binds also accept the `Host`/`Origin` values listed there, so a local reverse proxy such as `tailscale serve` can forward its own hostname without widening the bind address.
 
 Connect with MCP Inspector:
 
 ```bash
 npx @modelcontextprotocol/inspector --url http://127.0.0.1:3000/mcp
 ```
+
+### Who may call it: Tailscale identity, OAuth, and their Google accounts *(proposed, D47–D51)*
+
+Put an access policy at `~/.config/gtasks-mcp/access.json` (or point `GTASKS_ACCESS_FILE` at one) and the HTTP
+server asks every request who sent it, then lets that person use only the Google accounts listed for them:
+
+```json
+{
+  "providers": {
+    "tailscale": true,
+    "oauth": { "issuer": "https://idp.example.com", "resource": "https://box.example.ts.net:8443/mcp" }
+  },
+  "principals": [
+    { "provider": "tailscale", "subject": "you@github", "accounts": { "default": "read-write", "work": "read-only" } },
+    { "provider": "oauth", "subject": "user-42", "accounts": { "work": "read-write" } }
+  ]
+}
+```
+
+Tailscale identity is only trusted over a unix socket, so serve it like this:
+
+```bash
+gtasks-mcp --http --socket "$XDG_RUNTIME_DIR/gtasks-mcp/mcp.sock"
+tailscale serve --bg --https=8443 "unix:$XDG_RUNTIME_DIR/gtasks-mcp/mcp.sock"
+```
+
+A request with no accepted identity gets `401`, someone not in the policy `403`. Each tool call logs one `audit` line
+(who, tool, account, outcome; never task content). Without `access.json`, `--http` refuses to start unless given
+`--no-auth`, which serves every caller as before.
+
+To open it to the internet through [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), add `--public`. It then
+accepts OAuth only, needs https issuers and a socket or loopback bind, caps tokens at an hour, and requires a stated
+body length. Every gated server limits each address to 300 requests a minute and each person to 120, and refuses
+bodies over 1 MiB (D55–D57).
+
+`oauth` may list several issuers, such as Google and Tailscale's `tsidp`. Each token goes to the issuer it names.
+Callers are named by verified email unless `"subjectClaim": "sub"`. Google's and tsidp's access tokens are opaque: set `"tokenCheck": "google-tokeninfo"` (Google) or
+`"introspection"` (tsidp, RFC 7662) on that issuer and the server asks the issuer about each token (D58). Google's ID tokens carry your OAuth client id
+rather than this server's URL, so list it in `"audiences"`.
+
+Keep the server's own client (the one in `gcp-oauth.keys.json`) alone in a Google Cloud project of its own, and give
+every MCP client's sign-in (Claude Code, claude.ai connectors) a client in a different project. Google keeps one
+grant per person per project, shared by every client in it: when a person approves any other client in the server's
+project (`prompt=consent`, asking only for `openid email`), that new grant replaces the one the server's Google Tasks
+sign-in depends on, and the server's refresh token for that person fails with `invalid_grant`. A second client in the
+same project does not help. List each MCP client's id in `"audiences"`.
+
+Google gives an MCP client no refresh token unless the sign-in asks for one, so its sign-in lasts an hour. Set
+`"offlineAccess": true` on the Google issuer and the server publishes its own
+`/.well-known/oauth-authorization-server`: Google's metadata, whose sign-in URL adds
+`access_type=offline&prompt=consent` (proposed D64). Only one issuer may set it.
 
 ### As a local CLI (`gtasks`)
 
@@ -132,12 +217,14 @@ docker run --rm -i \
 docker run --rm -p 127.0.0.1:3000:3000 \
   -v ~/.config/gtasks-mcp:/home/node/.config/gtasks-mcp \
   -e GTASKS_ALLOWED_HOSTS=localhost:3000,127.0.0.1:3000 \
-  gtasks-mcp --http --host 0.0.0.0 --port 3000
+  gtasks-mcp --http --no-auth --host 0.0.0.0 --port 3000
 ```
 
-## MCP Tools (13)
+## MCP Tools (19)
 
-All 13 tools conform to MCP `2025-11-25`, enforce `additionalProperties: false`, carry accurate `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` annotations, and return typed errors as `isError: true`.
+All 19 tools conform to MCP `2025-11-25`, enforce `additionalProperties: false`, carry accurate `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` annotations, return successful results as text plus `structuredContent` matching each tool's `outputSchema`, and return typed errors as `isError: true`.
+
+Wherever a tool takes `taskListId`, it also takes `taskListTitle` instead (and `tasks_move` takes `destinationTasklistTitle` instead of `destinationTasklist`): an exact title match ignoring case and surrounding spaces. A title that matches no list, or several, is refused with the candidates listed.
 
 ### Task Lists (5)
 | Tool | Read-Only | Destructive | Description |
@@ -148,17 +235,27 @@ All 13 tools conform to MCP `2025-11-25`, enforce `additionalProperties: false`,
 | `tasklists_update` | No | No | Rename a task list (`taskListId`, `title`) |
 | `tasklists_delete` | No | Yes | Delete a task list (`@default` is refused locally) |
 
-### Tasks (8)
+### Tasks (13)
 | Tool | Read-Only | Destructive | Description |
 |------|-----------|-------------|-------------|
 | `tasks_list` | Yes | No | List tasks (`@default` by default, or `taskListId`, or `allLists: true`; active tasks by default with `includeCompleted`, `showDeleted`, `showAssigned`, `dueMin`/`dueMax`, `completedMin`/`completedMax`, `updatedMin`, `maxResults`, `pageToken`) |
 | `tasks_get` | Yes | No | Get full details for a single task (`taskId`, optional `taskListId`), including `webViewLink` and `assignmentInfo` |
 | `tasks_search` | Yes | No | Case-insensitive substring search across `title` and `notes` (`query`, optional `taskListId` or `allLists`, `includeCompleted`, `maxResults`; scans up to 20 pages / 2,000 tasks per list and appends a truncation note if more remain) |
-| `tasks_create` | No | No | Create a task or subtask (`title`, optional `taskListId`, `notes`, calendar `due` `YYYY-MM-DD`, `parent`, `previous`) |
-| `tasks_update` | No | No | Partial patch update (`taskId`, optional `taskListId`, `title`, `notes`, `due`, `status`; pass `""` or `null` to clear `notes`/`due`; setting `status: "needsAction"` clears `completed`) |
+| `tasks_tree` | Yes | No | A task list as an indented outline, subtasks under their parent (`taskListId`/`taskListTitle` or `allLists`, `includeCompleted`; reads up to 20 pages / 2,000 tasks per list and says when it stopped early) |
+| `tasks_create` | No | No | Create a task or subtask (`title`, optional `taskListId`, `notes`, calendar `due` `YYYY-MM-DD`, `deadline` `YYYY-MM-DD`, `parent`, `previous`) |
+| `tasks_update` | No | No | Partial patch update (`taskId`, optional `taskListId`, `title`, `notes`, `due`, `deadline`, `status`; pass `""` or `null` to clear `notes`/`due`/`deadline`; setting `status: "needsAction"` clears `completed`) |
 | `tasks_move` | No | No | Reorder a task, nest under `parent`, position after `previous`, or move across lists via `destinationTasklist` |
 | `tasks_delete` | No | Yes | Permanently delete a task (`taskId`, optional `taskListId`) |
 | `tasks_clear` | No | Yes | Clear all completed tasks from a task list (optional `taskListId`, default `@default`) |
+| `tasks_move_tree` | No | No | Move a top-level task with its subtasks to another list, keeping order (`taskId`, `destinationTasklist`/`destinationTasklistTitle`, optional `previous`) |
+| `tasks_complete_tree` | No | No | Complete a task and all its open subtasks (`taskId`) |
+| `tasks_undelete` | No | No | Restore a deleted task until Google purges it (`taskId`; find it with `tasks_list` `showDeleted: true`) |
+| `tasks_create_many` | No | No | Create up to 50 tasks in order from an outline, indented lines becoming subtasks (`outline`) |
+
+### Accounts (1)
+| Tool | Read-Only | Destructive | Description |
+|------|-----------|-------------|-------------|
+| `accounts_list` | Yes | No | The signed-in Google accounts. Every other tool takes an optional `account` (default `default`) |
 
 ## MCP Resources
 
@@ -176,8 +273,8 @@ Enable defense-in-depth read-only mode in any of three ways:
 3. **Read-only OAuth scope:** `gtasks auth login --read-only` requests `https://www.googleapis.com/auth/tasks.readonly` only; stored credentials with `tasks.readonly` automatically enforce read-only mode even if `GTASKS_READ_ONLY` is unset.
 
 How enforcement works:
-- When `gtasks-mcp` is started with `--read-only` or `GTASKS_READ_ONLY=true`, `tools/list` advertises only the 5 read-only tools (`tasklists_list`, `tasklists_get`, `tasks_list`, `tasks_get`, `tasks_search`) plus MCP Resources (keeping `tools/list` independent of disk credentials).
-- At execution time—under `--read-only`, `GTASKS_READ_ONLY=true`, or stored `tasks.readonly`-only credentials—any of the 8 mutating operations across MCP (`stdio` / `--http`) and the `gtasks` CLI is **refused locally before any Google Tasks API request is made**.
+- When `gtasks-mcp` is started with `--read-only` or `GTASKS_READ_ONLY=true`, `tools/list` advertises only the 7 read-only tools (`tasklists_list`, `tasklists_get`, `tasks_list`, `tasks_get`, `tasks_search`, `tasks_tree`, `accounts_list`) plus MCP Resources (keeping `tools/list` independent of disk credentials).
+- At execution time—under `--read-only`, `GTASKS_READ_ONLY=true`, or stored `tasks.readonly`-only credentials—any of the 12 mutating operations across MCP (`stdio` / `--http`) and the `gtasks` CLI is **refused locally before any Google Tasks API request is made**.
 
 ## CLI Usage (`gtasks`)
 
@@ -187,12 +284,12 @@ gtasks <command> [subcommand] [options]
 
 | Command | Description |
 |---------|-------------|
-| `mcp [--http [--host <addr>] [--port <n>]] [--read-only]` | Start the MCP server (`stdio` or Streamable HTTP; alias for `gtasks-mcp`) |
+| `mcp [--http [--host <addr>] [--port <n> \| --socket <path>] [--no-auth]] [--read-only]` | Start the MCP server (`stdio` or Streamable HTTP; alias for `gtasks-mcp`) |
 | `auth login [--no-browser] [--read-only] [--json]` | Run loopback OAuth 2.0 login and persist `0600` credentials |
 | `auth status [--read-only] [--json]` | Show OAuth config, effective Access Mode, and token expiry status |
 | `auth logout [--json]` | Best-effort revoke token and remove local credentials |
 | `lists list\|get\|create\|update\|delete` | Manage Google Task Lists (`--max-results`, `--page-token`, `--read-only`, `--json`) |
-| `tasks list\|get\|search\|create\|update\|move\|delete\|clear` | Manage Tasks & subtasks (`--list`, `--all-lists`, `--include-completed`, `--due`, `--notes`, `--clear-notes`, `--clear-due`, `--parent`, `--previous`, `--destination-list`, `--read-only`, `--json`) |
+| `tasks list\|get\|search\|create\|update\|move\|delete\|clear` | Manage Tasks & subtasks (`--list`, `--all-lists`, `--include-completed`, `--due`, `--deadline`, `--notes`, `--clear-notes`, `--clear-due`, `--clear-deadline`, `--parent`, `--previous`, `--destination-list`, `--account`, `--read-only`, `--json`) |
 
 All errors are redacted and written to `stderr` with exit code `1`.
 
@@ -202,18 +299,18 @@ All errors are redacted and written to `stderr` with exit code `1`.
 |----------|-------------|
 | `GTASKS_CLIENT_ID` & `GTASKS_CLIENT_SECRET` | Inline Google OAuth 2.0 Desktop client credentials (highest precedence; both must be non-empty if either is set) |
 | `GTASKS_OAUTH_KEYS_PATH` | Explicit path to `gcp-oauth.keys.json` (fails explicitly if missing or malformed; overrides OS config dir) |
-| `GTASKS_CREDENTIALS_PATH` | Explicit path to stored OAuth `credentials.json` (overrides OS config dir) |
+| `GTASKS_CREDENTIALS_PATH` | Explicit path to stored OAuth `credentials.json` (overrides OS config dir and disables `<configDir>/accounts/` scanning) |
 | `GTASKS_READ_ONLY` | Strict boolean (`true`/`1`/`false`/`0`) enabling read-only mode; fails fast on invalid values |
-| `GTASKS_ALLOWED_HOSTS` | Comma-separated allowed `Host` values for non-loopback `--http` deployments |
-| `GTASKS_ALLOWED_ORIGINS` | Comma-separated allowed `Origin` values for non-loopback `--http` deployments |
+| `GTASKS_ALLOWED_HOSTS` | Comma-separated allowed `Host` values for `--http`: required for non-loopback deployments, and added to the loopback values on a loopback bind behind a local reverse proxy |
+| `GTASKS_ALLOWED_ORIGINS` | Comma-separated allowed `Origin` values for `--http`: required for browser clients of non-loopback deployments, and added to the loopback values on a loopback bind behind a local reverse proxy |
 | `GTASKS_API_BASE_URL` | Optional Google Tasks API base URL override (restricted to `https://` or loopback `http://127.0.0.1` / `http://localhost` for offline replay testing) |
 
 ## Security & Reliability
 
 - **Credential Hygiene:** Stored credentials are written atomically with owner-only `0600` permissions (in `0700` parent dirs), token refresh merges onto existing credentials without clobbering `refresh_token`, and all tokens/client secrets/bearer headers are redacted from errors, CLI output, and MCP responses.
 - **No Surprises on Startup:** Headless MCP servers never open a browser and keep `stdio` `stdout` strictly JSON-RPC clean.
-- **Local Safety Guards:** `@default` task list deletion is blocked locally, read-only mode refuses all 8 mutations locally before calling the API, and Streamable HTTP blocks DNS-rebinding `Host`/`Origin` mismatches with `403`.
-- **Predictable Network Calls:** Direct single-attempt REST v1 calls over native `fetch` with a `30s` timeout and strict Zod response validation.
+- **Local Safety Guards:** `@default` task list deletion is blocked locally, read-only mode refuses all 12 mutations locally before calling the API, and Streamable HTTP blocks DNS-rebinding `Host`/`Origin` mismatches with `403`.
+- **Predictable Network Calls:** Direct REST v1 calls over native `fetch` with a `30s` timeout per attempt, up to 3 retries for rate limits and transient failures (never repeating a `POST` that may have reached Google), and strict Zod response validation. One MCP tool call stops calling Google (including retries) after `120s` and says how far it got.
 
 ## Development
 
@@ -221,7 +318,7 @@ All errors are redacted and written to `stderr` with exit code `1`.
 bun install
 bun run lint                       # Biome lint & formatting check
 bun run typecheck                  # TypeScript typecheck
-bun run build                      # Build dist/index.js and dist/cli.js
+bun run build                      # Build dist/index.js and dist/cli.js (set GTASKS_BUILD_COMMIT=<sha> to embed +<sha>)
 bun test                           # Unit, integration, MCP conformance & scenario tests
 bun run harness                    # Interactive DD harness (type help)
 bun run harness run scenarios      # Replay all DD harness scenarios

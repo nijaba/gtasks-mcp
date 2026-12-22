@@ -1,5 +1,13 @@
 import { err, ok, type Result } from '../shared/types.ts';
-import { type HttpAllowlist, type HttpGuardError, type HttpRequestMeta, MCP_HTTP_ENDPOINT } from './nouns.ts';
+import {
+  type HttpAllowlist,
+  type HttpGuardError,
+  type HttpRequestMeta,
+  type HttpSizeError,
+  MAX_REQUEST_BYTES,
+  MCP_HTTP_ENDPOINT,
+  type PublicStartupFacts,
+} from './nouns.ts';
 import { isLoopbackHost, normalizeHost } from './queries.ts';
 
 const isWildcardHost = (hostname: string): boolean => {
@@ -89,7 +97,11 @@ export const validateHttpRequest = (req: HttpRequestMeta, config: HttpAllowlist)
   const hostPort = parsedHostUrl.port || '80';
 
   if (boundLoopback) {
-    if (!isLoopbackHost(hostName) || hostPort !== expectedPort) {
+    // Loopback binds always accept loopback Hosts; GTASKS_ALLOWED_HOSTS adds names a local reverse proxy
+    // (e.g. `tailscale serve`) forwards with its own Host, without widening the bind address.
+    const loopbackOk = isLoopbackHost(hostName) && hostPort === expectedPort;
+    const allowlisted = (config.allowedHosts ?? []).some((entry) => hostMatchesAllowedEntry(rawHost, hostName, entry));
+    if (!loopbackOk && !allowlisted) {
       return err({ status: 403, message: `Forbidden Host header: "${rawHost}"` });
     }
   } else if (config.allowedHosts && config.allowedHosts.length > 0) {
@@ -113,7 +125,12 @@ export const validateHttpRequest = (req: HttpRequestMeta, config: HttpAllowlist)
 
     const originHost = normalizeHost(new URL(normalizedOrigin).hostname);
     if (boundLoopback) {
-      if (!isLoopbackHost(originHost)) {
+      const allowedSet = new Set(
+        (config.allowedOrigins ?? [])
+          .map((entry) => normalizeOriginEntry(entry))
+          .filter((v): v is string => v !== undefined),
+      );
+      if (!isLoopbackHost(originHost) && !allowedSet.has(normalizedOrigin)) {
         return err({ status: 403, message: `Forbidden Origin header: "${rawOrigin}"` });
       }
     } else if (config.allowedOrigins && config.allowedOrigins.length > 0) {
@@ -133,4 +150,52 @@ export const validateHttpRequest = (req: HttpRequestMeta, config: HttpAllowlist)
   }
 
   return ok(undefined);
+};
+
+/**
+ * Whether Streamable HTTP may start (D54): with an Access Policy, or with `--no-auth` to serve every caller that
+ * passes the Host/Origin guards; never with neither, and never with both (the flag would be silently ignored).
+ */
+export const httpAccessStartup = (hasAccessPolicy: boolean, noAuth: boolean): Result<'gated' | 'open', string> => {
+  if (hasAccessPolicy && noAuth) {
+    return err('--no-auth was given but an access policy exists: remove one of them');
+  }
+  if (hasAccessPolicy) return ok('gated');
+  if (noAuth) return ok('open');
+  return err(
+    'No access policy found: create access.json (see README, "Who may call it") or start with --no-auth to let every caller in',
+  );
+};
+
+/**
+ * Refuses a request body over `MAX_REQUEST_BYTES` before it is read (D57). With `requireLength` (`--public`), a body
+ * of unstated length is refused too, since it could only be measured by reading it.
+ */
+export const checkRequestSize = (
+  contentLength: string | undefined,
+  requireLength: boolean,
+): Result<true, HttpSizeError> => {
+  if (contentLength === undefined) {
+    return requireLength ? err({ status: 411, message: 'Length Required' }) : ok(true);
+  }
+  const bytes = /^\d+$/.test(contentLength.trim()) ? Number(contentLength.trim()) : Number.NaN;
+  if (!Number.isSafeInteger(bytes)) return err({ status: 413, message: 'Payload Too Large' });
+  return bytes > MAX_REQUEST_BYTES ? err({ status: 413, message: 'Payload Too Large' }) : ok(true);
+};
+
+/**
+ * Whether `--public` may start (D55): behind a TLS proxy such as Tailscale Funnel (a unix socket or a loopback bind,
+ * never a public bind of its own), with an Access Policy naming at least one OAuth issuer, every OAuth URL `https:`,
+ * and never `--no-auth`.
+ */
+export const allowPublicStartup = (facts: PublicStartupFacts): Result<true, string> => {
+  if (facts.noAuth) return err('--public cannot be combined with --no-auth');
+  if (!facts.hasAccessPolicy) return err('--public needs an access policy (access.json)');
+  if (facts.oauthUrls.length === 0) return err('--public needs at least one OAuth issuer in the access policy');
+  const plain = facts.oauthUrls.find((url) => !url.startsWith('https://'));
+  if (plain !== undefined) return err(`--public needs https OAuth URLs, not ${plain}`);
+  if (!facts.listensOnSocket && !isLoopbackHost(facts.host)) {
+    return err('--public must sit behind a TLS proxy such as Tailscale Funnel: use --socket or a loopback --host');
+  }
+  return ok(true);
 };

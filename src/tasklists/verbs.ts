@@ -7,11 +7,25 @@ import {
   type DeleteTaskListRequest,
   type GetTaskListRequest,
   type ListTaskListsRequest,
+  MAX_LISTED_TITLES,
   MAX_TASK_LIST_RESULTS,
   MAX_TASK_LIST_TITLE_LENGTH,
+  type TaskList,
   type TaskListError,
   type UpdateTaskListRequest,
 } from './nouns.ts';
+
+/**
+ * Why a trimmed id (a task list) is refused: blank, or a "." or ".." path
+ * segment a URL would collapse (D18, D34). Undefined when it is usable.
+ */
+const refuseId = (trimmed: string, field: string): TaskListError | undefined => {
+  if (trimmed.length === 0) return { code: 'invalid_request', message: `${field} must not be blank` };
+  if (trimmed === '.' || trimmed === '..') {
+    return { code: 'invalid_request', message: `${field} must not be "${trimmed}"` };
+  }
+  return undefined;
+};
 
 export const validateListTaskListsRequest = (input: {
   readonly maxResults?: number;
@@ -40,9 +54,8 @@ export const validateGetTaskListRequest = (input: {
   readonly taskListId: string;
 }): Result<GetTaskListRequest, TaskListError> => {
   const trimmed = input.taskListId.trim();
-  if (trimmed.length === 0) {
-    return err({ code: 'invalid_request', message: 'taskListId must not be blank' });
-  }
+  const trimmedRefused = refuseId(trimmed, 'taskListId');
+  if (trimmedRefused !== undefined) return err(trimmedRefused);
   return ok({ taskListId: TaskListId(trimmed) });
 };
 
@@ -102,6 +115,8 @@ export const mapTaskListApiError = (error: GTasksApiError, taskListId?: string):
         code: 'timeout',
         message: 'Google Tasks API request timed out after 30s',
       };
+    case 'deadline':
+      return { code: 'timeout', message: error.message };
     case 'network':
     case 'parse':
       return {
@@ -147,4 +162,37 @@ export const mapTaskListApiError = (error: GTasksApiError, taskListId?: string):
     default:
       return error satisfies never;
   }
+};
+
+const normalizeTitle = (title: string): string => title.trim().normalize('NFC').toLowerCase();
+
+/**
+ * Resolves a Task List title to its id (D38): one exact match after trimming and ignoring case. An ambiguous title
+ * names every match with its id; an unknown one lists the available titles. Partial matches never count.
+ */
+export const resolveTaskListTitle = (
+  lists: readonly Pick<TaskList, 'id' | 'title'>[],
+  title: string,
+): Result<TaskListId, TaskListError> => {
+  const wanted = normalizeTitle(title);
+  if (wanted.length === 0) {
+    return err({ code: 'invalid_request', message: 'taskListTitle must not be blank' });
+  }
+  const matches = lists.filter((list) => normalizeTitle(list.title) === wanted);
+  const [only] = matches;
+  if (matches.length === 1 && only !== undefined) return ok(only.id);
+  const shown = title.trim();
+  if (matches.length > 1) {
+    const named = matches.map((list) => `"${list.title}" (id: ${list.id})`).join(', ');
+    return err({
+      code: 'invalid_request',
+      message: `Task list title "${shown}" matches ${matches.length} task lists: ${named}. Pass taskListId instead.`,
+    });
+  }
+  const available = lists.slice(0, MAX_LISTED_TITLES).map((list) => `"${list.title}"`);
+  const more = lists.length > MAX_LISTED_TITLES ? `, and ${lists.length - MAX_LISTED_TITLES} more` : '';
+  return err({
+    code: 'not_found',
+    message: `No task list titled "${shown}". Available: ${available.join(', ')}${more}.`,
+  });
 };
