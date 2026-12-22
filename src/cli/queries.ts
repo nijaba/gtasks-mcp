@@ -28,9 +28,9 @@ export const formatCliHelp = (): string =>
     '  tasks get <taskId> [--list <id>] [--json]',
     '  tasks search <query> [--list <id>] [--all-lists] [--include-completed]',
     '               [--max-results <n>] [--json]',
-    '  tasks create <title> [--list <id>] [--notes <t>] [--due <d>] [--parent <id>] [--previous <id>] [--json]',
+    '  tasks create <title> [--list <id>] [--notes <t>] [--due <d>] [--deadline <d>] [--parent <id>] [--previous <id>] [--json]',
     '  tasks update <taskId> [--list <id>] [--title <t>] [--notes <t>] [--clear-notes]',
-    '               [--due <d>] [--clear-due] [--status <needsAction|completed>] [--json]',
+    '               [--due <d>] [--clear-due] [--deadline <d>] [--clear-deadline] [--status <needsAction|completed>] [--json]',
     '  tasks move <taskId> [--list <id>] [--destination-list <id>] [--parent <id>] [--previous <id>] [--json]',
     '  tasks delete <taskId> [--list <id>] [--json]',
     '  tasks clear [--list <id>] [--json]',
@@ -45,13 +45,3 @@ export const formatCliHelp = (): string =>
 
 /** Serializes any structured value as pretty 2-space JSON (D10, D29). */
 export const formatJsonOutput = (value: unknown): string => JSON.stringify(value, null, 2);
-
-/**
- * The version a build reports (proposed D62): the package version, plus the git commit it was built from when a
- * deploy wrote a `.release` file (`sha=<commit>` line) beside it, as semver build metadata: `2.0.0+5152ca517081`.
- */
-export const releaseVersion = (base: string, releaseFile: string | undefined): string => {
-  const line = releaseFile?.split('\n').find((l) => l.startsWith('sha='));
-  const sha = line?.slice('sha='.length).trim() ?? '';
-  return /^[0-9a-f]{7,40}$/.test(sha) ? `${base}+${sha.slice(0, 12)}` : base;
-};

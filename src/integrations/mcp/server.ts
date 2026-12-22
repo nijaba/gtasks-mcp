@@ -11,7 +11,7 @@ import {
 import type { McpError } from '../../mcp/nouns.ts';
 import type { McpService } from '../../mcp/ports.ts';
 import { mcpToolCatalog, taskResourceTemplate } from '../../mcp/queries.ts';
-import { APP_VERSION } from '../release/node.ts';
+import { APP_VERSION } from '../../shared/version.ts';
 
 export const MCP_SERVER_INFO = {
   name: 'gtasks-mcp',

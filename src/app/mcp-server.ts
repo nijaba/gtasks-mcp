@@ -30,9 +30,10 @@ import {
   protectedResourceMetadata,
   wwwAuthenticateHeader,
 } from '../integrations/oauth-resource/provider.ts';
-import { APP_VERSION, cliCommand } from '../integrations/release/node.ts';
+import { cliCommand } from '../integrations/release/node.ts';
 import type { McpService } from '../mcp/ports.ts';
 import { err, ok, type Result } from '../shared/types.ts';
+import { APP_VERSION } from '../shared/version.ts';
 import { type AccessGateDeps, createAccessGate } from './http-access.ts';
 import { createMcpService, type McpAccounts } from './mcp-service.ts';
 
@@ -100,9 +101,10 @@ export const createLiveMcpService = (
     return withLoginHints(
       createMcpService({
         gtasks,
-        ...(readOnly ? { readOnly: true } : {}),
+        account,
+        ...(configuredReadOnly ? { readOnly: true } : {}),
+        ...(readOnly ? { accountReadOnly: true } : {}),
         ...(accounts !== undefined ? { accounts } : {}),
-        ...(account !== DEFAULT_ACCOUNT ? { selfAccount: account } : {}),
         getAccessMode: async (): Promise<Result<'read-only' | 'read-write', string>> => {
           const modeRes = await auth.getAccessMode(readOnly);
           if (!modeRes.ok) return err(modeRes.error.message);

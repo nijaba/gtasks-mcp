@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import http from 'node:http';
+import { runWithCallDeadline } from '../../shared/deadline.ts';
 import { ok, TaskId, TaskListId } from '../../shared/types.ts';
 import { createGTasksRestClient, isRetryableAttempt, parseRetryAfterMs, retryDelayMs } from './client.ts';
 
@@ -366,8 +367,35 @@ describe('createGTasksRestClient — tasks (TK-1..TK-8, D7, D8, D10, D11, D19, D
     );
   });
 });
+describe('createGTasksRestClient — dot-segment ids (D34)', () => {
+  it('never sends a request whose path holds a "." or ".." segment, which a URL would collapse', async () => {
+    const urls: string[] = [];
+    const baseUrl = await startMockApi((req, _body, res) => {
+      urls.push(req.url ?? '');
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 404, message: 'Not Found' } }));
+    });
+    const client = createGTasksRestClient({ baseUrl, getAccessToken: async () => ok('tok') });
 
-describe('createGTasksRestClient — retries (D33)', () => {
+    const refused = { kind: 'http' as const, status: 400, message: 'refused locally: an id must not be "." or ".."' };
+    expect(await client.getTask(TaskListId('..'), TaskId('t_1'))).toEqual({ ok: false, error: refused });
+    expect(await client.getTask(TaskListId('l_1'), TaskId('.'))).toEqual({ ok: false, error: refused });
+    expect(await client.deleteTaskList(TaskListId('..'))).toEqual({ ok: false, error: refused });
+    expect(await client.clearTasks(TaskListId('..'))).toEqual({ ok: false, error: refused });
+    // An id that only looks encoded is encoded again, so it is sent as itself.
+    await client.clearTasks(TaskListId('%2E%2e'));
+    await client.getTask(TaskListId('@default'), TaskId('a.b'));
+    await client.getTask(TaskListId('...'), TaskId('t_1'));
+
+    expect(urls).toEqual([
+      '/tasks/v1/lists/%252E%252e/clear',
+      '/tasks/v1/lists/@default/tasks/a.b',
+      '/tasks/v1/lists/.../tasks/t_1',
+    ]);
+  });
+});
+
+describe('createGTasksRestClient — retries (D36)', () => {
   const statusServer = async (
     statuses: readonly {
       readonly status: number;
@@ -458,32 +486,18 @@ describe('createGTasksRestClient — retries (D33)', () => {
     expect(parseRetryAfterMs('Thu, 01 Jan 1970 00:00:05 GMT', 0)).toBe(5000);
     expect(parseRetryAfterMs('soon', 0)).toBeUndefined();
   });
-});
 
-describe('createGTasksRestClient — dot-segment ids (D44)', () => {
-  it('never sends a request whose path holds a "." or ".." segment, which a URL would collapse', async () => {
-    const urls: string[] = [];
-    const baseUrl = await startMockApi((req, _body, res) => {
-      urls.push(req.url ?? '');
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { code: 404, message: 'Not Found' } }));
-    });
-    const client = createGTasksRestClient({ baseUrl, getAccessToken: async () => ok('tok'), maxRetries: 0 });
-
-    const refused = { kind: 'http' as const, status: 400, message: 'refused locally: an id must not be "." or ".."' };
-    expect(await client.getTask(TaskListId('..'), TaskId('t_1'))).toEqual({ ok: false, error: refused });
-    expect(await client.getTask(TaskListId('l_1'), TaskId('.'))).toEqual({ ok: false, error: refused });
-    expect(await client.deleteTaskList(TaskListId('..'))).toEqual({ ok: false, error: refused });
-    expect(await client.clearTasks(TaskListId('..'))).toEqual({ ok: false, error: refused });
-    // An id that only looks encoded is encoded again, so it is sent as itself.
-    await client.clearTasks(TaskListId('%2E%2e'));
-    await client.getTask(TaskListId('@default'), TaskId('a.b'));
-    await client.getTask(TaskListId('...'), TaskId('t_1'));
-
-    expect(urls).toEqual([
-      '/tasks/v1/lists/%252E%252e/clear',
-      '/tasks/v1/lists/@default/tasks/a.b',
-      '/tasks/v1/lists/.../tasks/t_1',
+  it('stops retrying immediately when Retry-After would exceed the active per-call deadline (D44)', async () => {
+    const api = await statusServer([
+      { status: 429, body: { error: { message: 'slow down' } }, headers: { 'Retry-After': '30' } },
+      { status: 200 },
     ]);
+    const sleeps: number[] = [];
+    const client = makeClient(api.baseUrl, sleeps);
+    const res = await runWithCallDeadline(10_000, () => client.getTaskList(TaskListId('l1')));
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error.kind).toBe('deadline');
+    expect(api.count()).toBe(1);
+    expect(sleeps).toEqual([]);
   });
 });

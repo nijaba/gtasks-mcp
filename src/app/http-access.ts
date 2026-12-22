@@ -60,7 +60,7 @@ export type AccessGateDeps = {
   /** A service acting as one Account; `readOnly` already folds in the server's own read-only setting (D30). */
   readonly serviceFor: (
     account: string,
-    options: { readonly readOnly: boolean; readonly accounts?: McpAccounts; readonly selfAccount?: string },
+    options: { readonly readOnly: boolean; readonly accounts?: McpAccounts },
   ) => McpService;
   /** The Accounts with stored credentials (D43). */
   readonly storedAccounts: () => Promise<Result<readonly string[], string>>;
@@ -118,7 +118,6 @@ const serviceForGrant = (deps: AccessGateDeps, grant: Grant): Result<AccessGrant
   const base = deps.serviceFor(own.value.account, {
     readOnly: readOnlyFor(own.value.mode),
     accounts,
-    selfAccount: own.value.account,
   });
   const audited: McpService = {
     ...base,

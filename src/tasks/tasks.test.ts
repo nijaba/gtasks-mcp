@@ -15,9 +15,7 @@ import {
   parseDueDate,
   parseTaskOutline,
   planCompleteTree,
-  planIndent,
   planMoveTree,
-  planOutdent,
   validateClearTasksRequest,
   validateCreateTaskRequest,
   validateDeleteTaskRequest,
@@ -103,7 +101,7 @@ describe('List & Get task validation (TK-1, TK-2, D7, D22)', () => {
     }
   });
 
-  it('supports opt-in allLists and refuses conflicting taskListId, or a pageToken from another read (D61)', () => {
+  it('supports opt-in allLists and refuses conflicting taskListId, or a pageToken from another read (D35)', () => {
     const okAll = validateListTasksRequest({ allLists: true, maxResults: 50 });
     expect(okAll).toEqual({
       ok: true,
@@ -128,6 +126,11 @@ describe('List & Get task validation (TK-1, TK-2, D7, D22)', () => {
     const forged = validateListTasksRequest({ allLists: true, pageToken: 'al1.not-json' });
     expect(forged.ok).toBe(false);
     if (!forged.ok) expect(forged.error.message).toBe('pageToken is not valid');
+
+    const paddedDotToken = `al1.${Buffer.from(JSON.stringify({ l: ' .. ', f: '22801d49' }), 'utf8').toString('base64url')}`;
+    const forgedDot = validateListTasksRequest({ allLists: true, pageToken: paddedDotToken });
+    expect(forgedDot.ok).toBe(false);
+    if (!forgedDot.ok) expect(forgedDot.error.message).toBe('pageToken is not valid');
   });
 
   it('validates get task request and defaults taskListId to @default', () => {
@@ -439,8 +442,65 @@ describe('Create, Update, Move & Delete tasks validation (TK-4..TK-7, D10, D21, 
     if (!blankDeleteList.ok) expect(blankDeleteList.error.message).toBe('taskListId must not be blank');
   });
 });
+describe('Dot-segment ids (D34)', () => {
+  const refused = (res: {
+    readonly ok: boolean;
+    readonly error?: { readonly code: string; readonly message: string };
+  }) => (res.ok ? undefined : res.error);
 
-describe('Task Tree (D36)', () => {
+  it('refuses "." and ".." as task list and task ids on every verb', () => {
+    for (const dot of ['.', '..', ' .. ']) {
+      const field = dot.trim();
+      expect(refused(validateListTasksRequest({ taskListId: dot }))).toEqual({
+        code: 'invalid_request',
+        message: `taskListId must not be "${field}"`,
+      });
+      expect(refused(validateGetTaskRequest({ taskListId: dot, taskId: 't_1' }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateGetTaskRequest({ taskId: dot }))?.message).toBe(`taskId must not be "${field}"`);
+      expect(refused(validateSearchTasksRequest({ query: 'x', taskListId: dot }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateClearTasksRequest({ taskListId: dot }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateCreateTaskRequest({ taskListId: dot, title: 'x' }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateCreateTaskRequest({ title: 'x', parent: dot }))?.message).toBe(
+        `parent must not be "${field}"`,
+      );
+      expect(refused(validateCreateTaskRequest({ title: 'x', previous: dot }))?.message).toBe(
+        `previous must not be "${field}"`,
+      );
+      expect(refused(validateUpdateTaskRequest({ taskId: dot, title: 'x' }))?.message).toBe(
+        `taskId must not be "${field}"`,
+      );
+      expect(refused(validateMoveTaskRequest({ taskId: 't_1', destinationTasklist: dot }))?.message).toBe(
+        `destinationTasklist must not be "${field}"`,
+      );
+      expect(refused(validateMoveTaskRequest({ taskId: 't_1', parent: dot }))?.message).toBe(
+        `parent must not be "${field}"`,
+      );
+      expect(refused(validateMoveTaskRequest({ taskId: 't_1', previous: dot }))?.message).toBe(
+        `previous must not be "${field}"`,
+      );
+      expect(refused(validateDeleteTaskRequest({ taskListId: dot, taskId: 't_1' }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateTaskTreeRequest({ taskListId: dot }))?.message).toBe(`taskListId must not be "${field}"`);
+    }
+  });
+
+  it('keeps @default and ids that merely contain dots', () => {
+    expect(validateGetTaskRequest({ taskId: 'a.b' }).ok).toBe(true);
+    expect(validateGetTaskRequest({ taskListId: '...', taskId: '.x' }).ok).toBe(true);
+    expect(validateClearTasksRequest({ taskListId: '@default' }).ok).toBe(true);
+  });
+});
+
+describe('Task Tree (D39)', () => {
   const t = (id: string, position: string, extra: Partial<Pick<Task, 'parent' | 'status' | 'due'>> = {}): Task => ({
     id: TaskId(id),
     taskListId: TaskListId('l1'),
@@ -506,7 +566,7 @@ describe('Task Tree (D36)', () => {
   });
 });
 
-describe('Subtask plans (D37-D40)', () => {
+describe('Subtask plans (D40)', () => {
   const t = (id: string, position: string, extra: Partial<Pick<Task, 'parent' | 'status'>> = {}): Task => ({
     id: TaskId(id),
     taskListId: TaskListId('l1'),
@@ -524,26 +584,6 @@ describe('Subtask plans (D37-D40)', () => {
     t('c', '004'),
   ];
 
-  it('indents under the open task above, after its last subtask, skipping completed tasks', () => {
-    expect(planIndent(list, TaskId('b'))).toEqual({ ok: true, value: { parent: TaskId('a'), previous: TaskId('a2') } });
-    expect(planIndent(list, TaskId('c'))).toEqual({ ok: true, value: { parent: TaskId('b') } });
-  });
-
-  it('refuses to indent a subtask, a task with subtasks, the first task, or a missing task', () => {
-    expect(planIndent(list, TaskId('a1')).ok).toBe(false);
-    expect(planIndent(list, TaskId('a'))).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining('has subtasks') },
-    });
-    expect(planIndent([t('x', '001')], TaskId('x'))).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
-    expect(planIndent(list, TaskId('zz'))).toMatchObject({ ok: false, error: { code: 'not_found' } });
-  });
-
-  it('outdents a subtask to right after its parent, and refuses a top-level task', () => {
-    expect(planOutdent(list, TaskId('a2'))).toEqual({ ok: true, value: { previous: TaskId('a') } });
-    expect(planOutdent(list, TaskId('b')).ok).toBe(false);
-  });
-
   it('plans a tree move for a top-level task only, with its subtasks in order', () => {
     const plan = planMoveTree(list, TaskId('a'));
     expect(plan.ok && plan.value.map((x) => x.id)).toEqual([TaskId('a1'), TaskId('a2')]);
@@ -557,8 +597,8 @@ describe('Subtask plans (D37-D40)', () => {
     expect(planCompleteTree(list, TaskId('done')).ok).toBe(false);
   });
 
-  it('parses an outline: indented lines are subtasks, bullets dropped, blanks skipped', () => {
-    expect(parseTaskOutline('- Groceries\n    - Milk\n\t[ ] Eggs\n\n* Call plumber\n')).toEqual({
+  it('parses an outline: indented lines are subtasks, bullets and markdown checkboxes dropped, blanks skipped', () => {
+    expect(parseTaskOutline('- Groceries\n    - [ ] Milk\n\t[ ] Eggs\n\n* [x] Call plumber\n')).toEqual({
       ok: true,
       value: [
         { title: 'Groceries', subtasks: ['Milk', 'Eggs'] },
@@ -593,63 +633,5 @@ describe('Deadline (D41)', () => {
     expect(created.ok && created.value.deadline).toBe('2026-03-27');
     const cleared = validateUpdateTaskRequest({ taskId: 't1', deadline: '' });
     expect(cleared.ok && cleared.value.patch).toEqual({ deadline: null });
-  });
-});
-
-describe('Dot-segment ids (D44)', () => {
-  const refused = (res: {
-    readonly ok: boolean;
-    readonly error?: { readonly code: string; readonly message: string };
-  }) => (res.ok ? undefined : res.error);
-
-  it('refuses "." and ".." as task list and task ids on every verb', () => {
-    for (const dot of ['.', '..', ' .. ']) {
-      const field = dot.trim();
-      expect(refused(validateListTasksRequest({ taskListId: dot }))).toEqual({
-        code: 'invalid_request',
-        message: `taskListId must not be "${field}"`,
-      });
-      expect(refused(validateGetTaskRequest({ taskListId: dot, taskId: 't_1' }))?.message).toBe(
-        `taskListId must not be "${field}"`,
-      );
-      expect(refused(validateGetTaskRequest({ taskId: dot }))?.message).toBe(`taskId must not be "${field}"`);
-      expect(refused(validateSearchTasksRequest({ query: 'x', taskListId: dot }))?.message).toBe(
-        `taskListId must not be "${field}"`,
-      );
-      expect(refused(validateClearTasksRequest({ taskListId: dot }))?.message).toBe(
-        `taskListId must not be "${field}"`,
-      );
-      expect(refused(validateCreateTaskRequest({ taskListId: dot, title: 'x' }))?.message).toBe(
-        `taskListId must not be "${field}"`,
-      );
-      expect(refused(validateCreateTaskRequest({ title: 'x', parent: dot }))?.message).toBe(
-        `parent must not be "${field}"`,
-      );
-      expect(refused(validateCreateTaskRequest({ title: 'x', previous: dot }))?.message).toBe(
-        `previous must not be "${field}"`,
-      );
-      expect(refused(validateUpdateTaskRequest({ taskId: dot, title: 'x' }))?.message).toBe(
-        `taskId must not be "${field}"`,
-      );
-      expect(refused(validateMoveTaskRequest({ taskId: 't_1', destinationTasklist: dot }))?.message).toBe(
-        `destinationTasklist must not be "${field}"`,
-      );
-      expect(refused(validateMoveTaskRequest({ taskId: 't_1', parent: dot }))?.message).toBe(
-        `parent must not be "${field}"`,
-      );
-      expect(refused(validateMoveTaskRequest({ taskId: 't_1', previous: dot }))?.message).toBe(
-        `previous must not be "${field}"`,
-      );
-      expect(refused(validateDeleteTaskRequest({ taskListId: dot, taskId: 't_1' }))?.message).toBe(
-        `taskListId must not be "${field}"`,
-      );
-      expect(refused(validateTaskTreeRequest({ taskListId: dot }))?.message).toBe(`taskListId must not be "${field}"`);
-    }
-  });
-
-  it('keeps @default and ids that merely contain dots', () => {
-    expect(validateGetTaskRequest({ taskId: 'a.b' }).ok).toBe(true);
-    expect(validateGetTaskRequest({ taskListId: '...', taskId: '.x' }).ok).toBe(true);
-    expect(validateClearTasksRequest({ taskListId: '@default' }).ok).toBe(true);
   });
 });

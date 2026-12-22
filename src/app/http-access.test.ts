@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { RateLimit } from '../access/nouns.ts';
 import type { AuthenticateRequest } from '../access/ports.ts';
 import { authenticateTailscale, parseAccessPolicy } from '../access/verbs.ts';
+import { AccountName } from '../auth/nouns.ts';
 import { createGTasksMock } from '../integrations/gtasks/mock.ts';
 import { type RunningHttpMcpServer, startStreamableHttpServer } from '../integrations/mcp/http.ts';
 import { signJwt, startMockIssuer } from '../integrations/oauth-resource/mock.ts';
@@ -27,6 +28,7 @@ const POLICY = parseAccessPolicy(
     principals: [
       { provider: 'tailscale', subject: 'nick@github', accounts: { default: 'read-write', work: 'read-only' } },
       { provider: 'tailscale', subject: 'kid@github', accounts: { family: 'read-write' } },
+      { provider: 'tailscale', subject: 'mixed@github', accounts: { work: 'read-only', default: 'read-write' } },
       { provider: 'oauth', subject: 'user-42', accounts: { work: 'read-write' } },
       { provider: 'oauth', subject: 'kid@example.com', accounts: { family: 'read-write' } },
     ],
@@ -84,9 +86,9 @@ const startGated = async (providers: readonly AuthenticateRequest[], options: Ga
     serviceFor: (account, opts) =>
       createMcpService({
         gtasks: account === 'work' ? mocks.work : account === 'family' ? mocks.family : mocks.default,
-        ...(opts.readOnly ? { readOnly: true } : {}),
+        account: AccountName(account),
+        ...(opts.readOnly ? { accountReadOnly: true } : {}),
         ...(opts.accounts !== undefined ? { accounts: opts.accounts } : {}),
-        ...(opts.selfAccount !== undefined ? { selfAccount: opts.selfAccount } : {}),
       }),
     storedAccounts: async () => ok(['default', 'family', 'work']),
     serverReadOnly: false,
@@ -151,6 +153,17 @@ describe('HTTP access gate over the unix socket (D47, D48, D49, D51)', () => {
     expect(
       audit.some((line) => line.includes('tool="tasklists_create" account="work" mode=read-only outcome=error')),
     ).toBe(true);
+  });
+
+  it('lets a caller whose default account is read-only change another one granted read-write', async () => {
+    const { socketPath, mocks } = await startGated([async (r) => authenticateTailscale(r)]);
+    const mixed = { 'Tailscale-User-Login': 'mixed@github' };
+    const refused = await post(socketPath, mixed, call('tasklists_create', { title: 'No' }));
+    expect(refused.body).toContain('Read-only mode is active');
+    const wrote = await post(socketPath, mixed, call('tasklists_create', { title: 'Yes', account: 'default' }));
+    expect(wrote.body).not.toContain('"isError":true');
+    const lists = await mocks.default.listTaskLists({ maxResults: 100 });
+    expect(lists.ok && lists.value.items.some((l) => l.title === 'Yes')).toBe(true);
   });
 
   it('acts as the caller default account when a call names none', async () => {
