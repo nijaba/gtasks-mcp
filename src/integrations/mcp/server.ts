@@ -11,10 +11,11 @@ import {
 import type { McpError } from '../../mcp/nouns.ts';
 import type { McpService } from '../../mcp/ports.ts';
 import { mcpToolCatalog, taskResourceTemplate } from '../../mcp/queries.ts';
+import { APP_VERSION } from '../../shared/version.ts';
 
 export const MCP_SERVER_INFO = {
   name: 'gtasks-mcp',
-  version: '2.0.0',
+  version: APP_VERSION,
 } as const;
 
 const toSdkMcpError = (error: McpError): SdkMcpError => {
@@ -57,6 +58,7 @@ export const createGTasksMcpServer = (service: McpService, options: CreateGTasks
         ...(tool.inputSchema.required !== undefined ? { required: [...tool.inputSchema.required] } : {}),
         additionalProperties: tool.inputSchema.additionalProperties,
       },
+      outputSchema: tool.outputSchema,
       annotations: { ...tool.annotations },
     }));
     return { tools };
@@ -64,9 +66,13 @@ export const createGTasksMcpServer = (service: McpService, options: CreateGTasks
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const result = await service.callTool(request.params.name, request.params.arguments);
+    if (result.isError) {
+      return { content: [{ type: 'text' as const, text: result.text }], isError: true };
+    }
     return {
       content: [{ type: 'text' as const, text: result.text }],
-      isError: result.isError,
+      structuredContent: { ...result.structured },
+      isError: false,
     };
   });
 

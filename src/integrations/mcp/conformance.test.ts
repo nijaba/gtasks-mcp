@@ -41,7 +41,7 @@ const walkSchemaKeys = (node: unknown, path = '$'): string[] => {
 };
 
 describe('Cross-vendor MCP 2025-11-25 conformance (MC-6, D9, D12, D23, D24, I3, I6)', () => {
-  it('passes Claude, Gemini, and OpenAI JSON Schema and annotation requirements for all 13 tools', async () => {
+  it('passes Claude, Gemini, and OpenAI JSON Schema and annotation requirements for all 19 tools', async () => {
     const mock = createGTasksMock();
     const service = createMcpService({ gtasks: mock });
     const server = createGTasksMcpServer(service);
@@ -52,12 +52,20 @@ describe('Cross-vendor MCP 2025-11-25 conformance (MC-6, D9, D12, D23, D24, I3, 
 
     try {
       const { tools } = await client.listTools();
-      expect(tools.length).toBe(13);
+      expect(tools.length).toBe(19);
 
       const names = new Set<string>();
-      const readOnlyNames = new Set(['tasklists_list', 'tasklists_get', 'tasks_list', 'tasks_get', 'tasks_search']);
+      const readOnlyNames = new Set([
+        'tasklists_list',
+        'tasklists_get',
+        'tasks_list',
+        'tasks_get',
+        'tasks_search',
+        'tasks_tree',
+        'accounts_list',
+      ]);
       const destructiveNames = new Set(['tasklists_delete', 'tasks_delete', 'tasks_clear']);
-      const nonIdempotentNames = new Set(['tasklists_create', 'tasks_create']);
+      const nonIdempotentNames = new Set(['tasklists_create', 'tasks_create', 'tasks_create_many']);
 
       for (const tool of tools) {
         expect(TOOL_NAME_RE.test(tool.name)).toBe(true);
@@ -143,6 +151,58 @@ describe('Cross-vendor MCP 2025-11-25 conformance (MC-6, D9, D12, D23, D24, I3, 
       const allResources = await client.listResources();
       expect(allResources.nextCursor).toBeUndefined();
       expect('nextCursor' in allResources).toBe(false);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
+
+describe('Structured Content and outputSchema (D37)', () => {
+  it('advertises a portable outputSchema on every tool and returns Structured Content the SDK client validates', async () => {
+    const mock = createGTasksMock();
+    const service = createMcpService({ gtasks: mock });
+    const server = createGTasksMcpServer(service);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'structured-client', version: '1.0.0' });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const { tools } = await client.listTools();
+      for (const tool of tools) {
+        expect(tool.outputSchema?.type).toBe('object');
+        expect(walkSchemaKeys(tool.outputSchema)).toEqual([]);
+      }
+
+      // The SDK client validates structuredContent against the advertised outputSchema and throws on mismatch.
+      const lists = await client.callTool({ name: 'tasklists_list', arguments: {} });
+      expect(lists.isError).toBe(false);
+      expect(lists.structuredContent).toMatchObject({ taskLists: expect.any(Array) });
+
+      const tasks = await client.callTool({
+        name: 'tasks_list',
+        arguments: { allLists: true, includeCompleted: true },
+      });
+      expect(tasks.isError).toBe(false);
+      expect(tasks.structuredContent).toMatchObject({ tasks: expect.any(Array) });
+
+      const created = await client.callTool({ name: 'tasks_create', arguments: { title: 'Structured' } });
+      expect(created.structuredContent).toMatchObject({ task: { title: 'Structured', status: 'needsAction' } });
+
+      const tree = await client.callTool({ name: 'tasks_tree', arguments: { includeCompleted: true } });
+      expect(tree.isError).toBe(false);
+      expect(tree.structuredContent).toMatchObject({
+        taskLists: [{ taskList: { id: 'list_default', title: 'My Tasks' }, truncated: false }],
+      });
+      const treeText = tree.content;
+      expect(JSON.stringify(tree.structuredContent)).toContain(
+        '"subtasks":[{"id":"task_3","taskListId":"list_default","title":"Check pantry"',
+      );
+      expect(Array.isArray(treeText)).toBe(true);
+
+      const failed = await client.callTool({ name: 'tasks_get', arguments: { taskId: 'nope' } });
+      expect(failed.isError).toBe(true);
+      expect(failed.structuredContent).toBeUndefined();
     } finally {
       await client.close();
       await server.close();

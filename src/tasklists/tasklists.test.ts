@@ -3,6 +3,7 @@ import { TaskListId } from '../shared/types.ts';
 import { formatTaskListDetail, formatTaskListPage } from './queries.ts';
 import {
   mapTaskListApiError,
+  resolveTaskListTitle,
   validateCreateTaskListRequest,
   validateDeleteTaskListRequest,
   validateGetTaskListRequest,
@@ -150,6 +151,65 @@ describe('Task list mutations validation (TL-3, TL-4, TL-5, D18, I4)', () => {
     expect(validateDeleteTaskListRequest({ taskListId: 'list_work' })).toEqual({
       ok: true,
       value: { taskListId: TaskListId('list_work') },
+    });
+  });
+});
+describe('Dot-segment ids (D34)', () => {
+  it('refuses "." and ".." as a task list id', () => {
+    for (const dot of ['.', '..']) {
+      for (const res of [
+        validateGetTaskListRequest({ taskListId: dot }),
+        validateUpdateTaskListRequest({ taskListId: dot, title: 'x' }),
+        validateDeleteTaskListRequest({ taskListId: dot }),
+      ]) {
+        expect(res).toEqual({
+          ok: false,
+          error: { code: 'invalid_request', message: `taskListId must not be "${dot}"` },
+        });
+      }
+    }
+    expect(validateGetTaskListRequest({ taskListId: 'list.1' }).ok).toBe(true);
+  });
+});
+
+describe('resolve task list title (D38)', () => {
+  const lists = [
+    { id: TaskListId('l_home'), title: 'Home' },
+    { id: TaskListId('l_work'), title: 'Work Projects' },
+    { id: TaskListId('l_dup1'), title: 'Errands' },
+    { id: TaskListId('l_dup2'), title: 'errands ' },
+  ];
+
+  it('matches one title exactly, ignoring case and surrounding spaces', () => {
+    expect(resolveTaskListTitle(lists, 'home')).toEqual({ ok: true, value: TaskListId('l_home') });
+    expect(resolveTaskListTitle(lists, '  WORK projects ')).toEqual({ ok: true, value: TaskListId('l_work') });
+  });
+
+  it('refuses a blank title', () => {
+    expect(resolveTaskListTitle(lists, '  ')).toEqual({
+      ok: false,
+      error: { code: 'invalid_request', message: 'taskListTitle must not be blank' },
+    });
+  });
+
+  it('refuses an ambiguous title, naming each match with its id', () => {
+    expect(resolveTaskListTitle(lists, 'Errands')).toEqual({
+      ok: false,
+      error: {
+        code: 'invalid_request',
+        message:
+          'Task list title "Errands" matches 2 task lists: "Errands" (id: l_dup1), "errands " (id: l_dup2). Pass taskListId instead.',
+      },
+    });
+  });
+
+  it('refuses an unknown title, listing the available titles; partial matches do not count', () => {
+    expect(resolveTaskListTitle(lists, 'Work')).toEqual({
+      ok: false,
+      error: {
+        code: 'not_found',
+        message: 'No task list titled "Work". Available: "Home", "Work Projects", "Errands", "errands ".',
+      },
     });
   });
 });

@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'bun:test';
 import { TaskId, TaskListId } from '../shared/types.ts';
-import { filterTasksByQuery, formatSearchResult, formatTaskDetail, formatTaskPage } from './queries.ts';
+import type { Task } from './nouns.ts';
+import {
+  filterTasksByQuery,
+  formatSearchResult,
+  formatTaskDetail,
+  formatTaskPage,
+  formatTaskTree,
+  taskTree,
+} from './queries.ts';
 import {
   mapTaskApiError,
+  parseDeadline,
   parseDueDate,
+  parseTaskOutline,
+  planCompleteTree,
+  planMoveTree,
   validateClearTasksRequest,
   validateCreateTaskRequest,
   validateDeleteTaskRequest,
@@ -11,6 +23,7 @@ import {
   validateListTasksRequest,
   validateMoveTaskRequest,
   validateSearchTasksRequest,
+  validateTaskTreeRequest,
   validateUpdateTaskRequest,
 } from './verbs.ts';
 
@@ -88,7 +101,7 @@ describe('List & Get task validation (TK-1, TK-2, D7, D22)', () => {
     }
   });
 
-  it('supports opt-in allLists and refuses conflicting taskListId or pageToken', () => {
+  it('supports opt-in allLists and refuses conflicting taskListId, or a pageToken from another read (D35)', () => {
     const okAll = validateListTasksRequest({ allLists: true, maxResults: 50 });
     expect(okAll).toEqual({
       ok: true,
@@ -108,7 +121,16 @@ describe('List & Get task validation (TK-1, TK-2, D7, D22)', () => {
 
     const badToken = validateListTasksRequest({ allLists: true, pageToken: 'page_1' });
     expect(badToken.ok).toBe(false);
-    if (!badToken.ok) expect(badToken.error.message).toBe('Cannot combine allLists with pageToken');
+    if (!badToken.ok) expect(badToken.error.message).toContain('not from an allLists=true read');
+
+    const forged = validateListTasksRequest({ allLists: true, pageToken: 'al1.not-json' });
+    expect(forged.ok).toBe(false);
+    if (!forged.ok) expect(forged.error.message).toBe('pageToken is not valid');
+
+    const paddedDotToken = `al1.${Buffer.from(JSON.stringify({ l: ' .. ', f: '22801d49' }), 'utf8').toString('base64url')}`;
+    const forgedDot = validateListTasksRequest({ allLists: true, pageToken: paddedDotToken });
+    expect(forgedDot.ok).toBe(false);
+    if (!forgedDot.ok) expect(forgedDot.error.message).toBe('pageToken is not valid');
   });
 
   it('validates get task request and defaults taskListId to @default', () => {
@@ -253,14 +275,20 @@ describe('Search & Clear tasks (TK-3, TK-7, D8, D20)', () => {
       '- [ ] Buy Milk (id: t1)',
       '- [ ] Run errands (id: t2)',
     ]);
-    expect(formatSearchResult({ query: 'milk', items: matched, truncated: true })).toEqual([
+    expect(formatSearchResult({ query: 'milk', items: matched, truncated: 'scan-cap' })).toEqual([
       'Found 2 matching tasks for "milk":',
       '- [ ] Buy Milk (id: t1)',
       '- [ ] Run errands (id: t2)',
       'Note: Search reached the 20-page (2,000-task) per-list scan limit; additional tasks were not scanned.',
     ]);
+    expect(formatSearchResult({ query: 'milk', items: matched, truncated: 'max-results' })).toEqual([
+      'Found 2 matching tasks for "milk":',
+      '- [ ] Buy Milk (id: t1)',
+      '- [ ] Run errands (id: t2)',
+      'Note: Search stopped at maxResults=2 matches; other tasks were not searched. Raise maxResults or narrow the query to see more.',
+    ]);
     expect(formatSearchResult({ query: 'zzz', items: [] })).toEqual(['No tasks matching "zzz".']);
-    expect(formatSearchResult({ query: 'zzz', items: [], truncated: true })).toEqual([
+    expect(formatSearchResult({ query: 'zzz', items: [], truncated: 'scan-cap' })).toEqual([
       'No tasks matching "zzz".',
       'Note: Search reached the 20-page (2,000-task) per-list scan limit; additional tasks were not scanned.',
     ]);
@@ -324,7 +352,7 @@ describe('Create, Update, Move & Delete tasks validation (TK-4..TK-7, D10, D21, 
     expect(emptyUpdate.ok).toBe(false);
     if (!emptyUpdate.ok) {
       expect(emptyUpdate.error.message).toBe(
-        'At least one field (title, notes, due, or status) must be provided to update a task',
+        'At least one field (title, notes, due, deadline, or status) must be provided to update a task',
       );
     }
 
@@ -412,5 +440,198 @@ describe('Create, Update, Move & Delete tasks validation (TK-4..TK-7, D10, D21, 
     const blankDeleteList = validateDeleteTaskRequest({ taskId: 'task_6', taskListId: ' ' });
     expect(blankDeleteList.ok).toBe(false);
     if (!blankDeleteList.ok) expect(blankDeleteList.error.message).toBe('taskListId must not be blank');
+  });
+});
+describe('Dot-segment ids (D34)', () => {
+  const refused = (res: {
+    readonly ok: boolean;
+    readonly error?: { readonly code: string; readonly message: string };
+  }) => (res.ok ? undefined : res.error);
+
+  it('refuses "." and ".." as task list and task ids on every verb', () => {
+    for (const dot of ['.', '..', ' .. ']) {
+      const field = dot.trim();
+      expect(refused(validateListTasksRequest({ taskListId: dot }))).toEqual({
+        code: 'invalid_request',
+        message: `taskListId must not be "${field}"`,
+      });
+      expect(refused(validateGetTaskRequest({ taskListId: dot, taskId: 't_1' }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateGetTaskRequest({ taskId: dot }))?.message).toBe(`taskId must not be "${field}"`);
+      expect(refused(validateSearchTasksRequest({ query: 'x', taskListId: dot }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateClearTasksRequest({ taskListId: dot }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateCreateTaskRequest({ taskListId: dot, title: 'x' }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateCreateTaskRequest({ title: 'x', parent: dot }))?.message).toBe(
+        `parent must not be "${field}"`,
+      );
+      expect(refused(validateCreateTaskRequest({ title: 'x', previous: dot }))?.message).toBe(
+        `previous must not be "${field}"`,
+      );
+      expect(refused(validateUpdateTaskRequest({ taskId: dot, title: 'x' }))?.message).toBe(
+        `taskId must not be "${field}"`,
+      );
+      expect(refused(validateMoveTaskRequest({ taskId: 't_1', destinationTasklist: dot }))?.message).toBe(
+        `destinationTasklist must not be "${field}"`,
+      );
+      expect(refused(validateMoveTaskRequest({ taskId: 't_1', parent: dot }))?.message).toBe(
+        `parent must not be "${field}"`,
+      );
+      expect(refused(validateMoveTaskRequest({ taskId: 't_1', previous: dot }))?.message).toBe(
+        `previous must not be "${field}"`,
+      );
+      expect(refused(validateDeleteTaskRequest({ taskListId: dot, taskId: 't_1' }))?.message).toBe(
+        `taskListId must not be "${field}"`,
+      );
+      expect(refused(validateTaskTreeRequest({ taskListId: dot }))?.message).toBe(`taskListId must not be "${field}"`);
+    }
+  });
+
+  it('keeps @default and ids that merely contain dots', () => {
+    expect(validateGetTaskRequest({ taskId: 'a.b' }).ok).toBe(true);
+    expect(validateGetTaskRequest({ taskListId: '...', taskId: '.x' }).ok).toBe(true);
+    expect(validateClearTasksRequest({ taskListId: '@default' }).ok).toBe(true);
+  });
+});
+
+describe('Task Tree (D39)', () => {
+  const t = (id: string, position: string, extra: Partial<Pick<Task, 'parent' | 'status' | 'due'>> = {}): Task => ({
+    id: TaskId(id),
+    taskListId: TaskListId('l1'),
+    title: `Task ${id}`,
+    status: 'needsAction',
+    position,
+    ...(extra.parent !== undefined ? { parent: extra.parent } : {}),
+    ...(extra.status !== undefined ? { status: extra.status } : {}),
+    ...(extra.due !== undefined ? { due: extra.due } : {}),
+  });
+
+  it('nests subtasks under their parent, both levels in position order', () => {
+    const tree = taskTree([
+      t('b', '002'),
+      t('b2', '002', { parent: TaskId('b') }),
+      t('a', '001'),
+      t('b1', '001', { parent: TaskId('b') }),
+    ]);
+    expect(tree.map((n) => n.task.id)).toEqual([TaskId('a'), TaskId('b')]);
+    expect(tree[1]?.subtasks.map((n) => n.task.id)).toEqual([TaskId('b1'), TaskId('b2')]);
+    expect(tree[0]?.subtasks).toEqual([]);
+  });
+
+  it('shows a subtask whose parent was not read at the top level, and survives a self-parent', () => {
+    const tree = taskTree([
+      t('orphan', '001', { parent: TaskId('gone') }),
+      t('self', '002', { parent: TaskId('self') }),
+    ]);
+    expect(tree.map((n) => n.task.id)).toEqual([TaskId('orphan'), TaskId('self')]);
+  });
+
+  it('formats an indented outline per task list, noting empty and truncated lists', () => {
+    const tree = taskTree([
+      t('a', '001', { due: '2026-02-01T00:00:00.000Z' }),
+      t('a1', '001', { parent: TaskId('a'), status: 'completed' }),
+    ]);
+    expect(
+      formatTaskTree([
+        { taskList: { id: 'l1', title: 'Home' }, nodes: tree, truncated: true },
+        { taskList: { id: 'l2', title: 'Empty' }, nodes: [], truncated: false },
+      ]),
+    ).toEqual([
+      'Home (id: l1)',
+      '- [ ] Task a (id: a, due: 2026-02-01)',
+      '  - [x] Task a1 (id: a1, parent: a)',
+      '(stopped after 20 pages)',
+      'Empty (id: l2)',
+      'No tasks found.',
+    ]);
+  });
+
+  it('validates the request: @default by default, allLists alone, no blank id', () => {
+    expect(validateTaskTreeRequest({})).toEqual({
+      ok: true,
+      value: { kind: 'single-list', taskListId: TaskListId('@default'), includeCompleted: false },
+    });
+    expect(validateTaskTreeRequest({ allLists: true, includeCompleted: true })).toEqual({
+      ok: true,
+      value: { kind: 'all-lists', includeCompleted: true },
+    });
+    expect(validateTaskTreeRequest({ allLists: true, taskListId: 'x' }).ok).toBe(false);
+    expect(validateTaskTreeRequest({ taskListId: ' ' }).ok).toBe(false);
+  });
+});
+
+describe('Subtask plans (D40)', () => {
+  const t = (id: string, position: string, extra: Partial<Pick<Task, 'parent' | 'status'>> = {}): Task => ({
+    id: TaskId(id),
+    taskListId: TaskListId('l1'),
+    title: `Task ${id}`,
+    status: extra.status ?? 'needsAction',
+    position,
+    ...(extra.parent !== undefined ? { parent: extra.parent } : {}),
+  });
+  const list = [
+    t('a', '001'),
+    t('a1', '001', { parent: TaskId('a') }),
+    t('a2', '002', { parent: TaskId('a') }),
+    t('done', '002', { status: 'completed' }),
+    t('b', '003'),
+    t('c', '004'),
+  ];
+
+  it('plans a tree move for a top-level task only, with its subtasks in order', () => {
+    const plan = planMoveTree(list, TaskId('a'));
+    expect(plan.ok && plan.value.map((x) => x.id)).toEqual([TaskId('a1'), TaskId('a2')]);
+    expect(planMoveTree(list, TaskId('a1')).ok).toBe(false);
+  });
+
+  it('completes open subtasks first, then the task, and refuses when all are done', () => {
+    const withDone = [...list, t('a3', '003', { parent: TaskId('a'), status: 'completed' })];
+    const plan = planCompleteTree(withDone, TaskId('a'));
+    expect(plan.ok && plan.value.map((x) => x.id)).toEqual([TaskId('a1'), TaskId('a2'), TaskId('a')]);
+    expect(planCompleteTree(list, TaskId('done')).ok).toBe(false);
+  });
+
+  it('parses an outline: indented lines are subtasks, bullets and markdown checkboxes dropped, blanks skipped', () => {
+    expect(parseTaskOutline('- Groceries\n    - [ ] Milk\n\t[ ] Eggs\n\n* [x] Call plumber\n')).toEqual({
+      ok: true,
+      value: [
+        { title: 'Groceries', subtasks: ['Milk', 'Eggs'] },
+        { title: 'Call plumber', subtasks: [] },
+      ],
+    });
+  });
+
+  it('refuses an empty outline, a leading indented line, and more than 50 tasks', () => {
+    expect(parseTaskOutline('  \n')).toMatchObject({ ok: false, error: { message: 'Outline has no tasks' } });
+    expect(parseTaskOutline('  orphan\nTop')).toMatchObject({
+      ok: false,
+      error: { message: 'Outline line 1 is indented but has no task above it' },
+    });
+    const tooMany = Array.from({ length: 51 }, (_, i) => `Task ${i}`).join('\n');
+    expect(parseTaskOutline(tooMany).ok).toBe(false);
+  });
+});
+
+describe('Deadline (D41)', () => {
+  it('parses a calendar date and refuses anything else', () => {
+    expect(parseDeadline('2026-03-27')).toEqual({ ok: true, value: '2026-03-27' });
+    expect(parseDeadline('2026-03-27T15:00:00Z')).toEqual({ ok: true, value: '2026-03-27' });
+    expect(parseDeadline('2026-02-30')).toMatchObject({
+      ok: false,
+      error: { message: 'Invalid deadline "2026-02-30": expected YYYY-MM-DD or ISO 8601 date' },
+    });
+  });
+
+  it('sets and clears a deadline on create and update', () => {
+    const created = validateCreateTaskRequest({ title: 'Report', deadline: '2026-03-27' });
+    expect(created.ok && created.value.deadline).toBe('2026-03-27');
+    const cleared = validateUpdateTaskRequest({ taskId: 't1', deadline: '' });
+    expect(cleared.ok && cleared.value.patch).toEqual({ deadline: null });
   });
 });

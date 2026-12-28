@@ -77,12 +77,20 @@ const toolSchemas = {
       maxResults: z.number().optional(),
     })
     .strict(),
+  tasks_tree: z
+    .object({
+      taskListId: z.string().optional(),
+      allLists: z.boolean().optional(),
+      includeCompleted: z.boolean().optional(),
+    })
+    .strict(),
   tasks_create: z
     .object({
       taskListId: z.string().optional(),
       title: z.string(),
       notes: z.string().optional(),
       due: z.string().optional(),
+      deadline: z.string().optional(),
       parent: z.string().optional(),
       previous: z.string().optional(),
     })
@@ -94,6 +102,7 @@ const toolSchemas = {
       title: z.string().optional(),
       notes: z.union([z.string(), z.null()]).optional(),
       due: z.union([z.string(), z.null()]).optional(),
+      deadline: z.union([z.string(), z.null()]).optional(),
       status: z.enum(['needsAction', 'completed']).optional(),
     })
     .strict(),
@@ -117,6 +126,18 @@ const toolSchemas = {
       taskListId: z.string().optional(),
     })
     .strict(),
+  tasks_move_tree: z
+    .object({
+      taskListId: z.string().optional(),
+      taskId: z.string(),
+      destinationTasklist: z.string(),
+      previous: z.string().optional(),
+    })
+    .strict(),
+  tasks_complete_tree: z.object({ taskListId: z.string().optional(), taskId: z.string() }).strict(),
+  tasks_undelete: z.object({ taskListId: z.string().optional(), taskId: z.string() }).strict(),
+  accounts_list: z.object({}).strict(),
+  tasks_create_many: z.object({ taskListId: z.string().optional(), outline: z.string() }).strict(),
 } as const;
 
 const isMcpToolName = (name: string): name is McpToolName => Object.hasOwn(toolSchemas, name);
@@ -160,7 +181,9 @@ export const parseTaskResourceUri = (uri: string): Result<TaskResourceUri, McpEr
     return invalid();
   }
 
-  if (listId.length === 0 || taskId.length === 0) return invalid();
+  // A "." or ".." id is a path segment a URL would collapse (D34).
+  const unusable = (id: string): boolean => id.length === 0 || id === '.' || id === '..';
+  if (unusable(listId) || unusable(taskId)) return invalid();
   return ok({ taskListId: TaskListId(listId), taskId: TaskId(taskId) });
 };
 
@@ -185,7 +208,7 @@ export const decodeResourceCursor = (raw: string): Result<ResourceCursor, McpErr
   });
 };
 
-/** Strictly parses an incoming MCP tool invocation against the 13 canonical schemas (D8, D12, D24). */
+/** Strictly parses an incoming MCP tool invocation against the 19 canonical schemas (D8, D12, D24). */
 export const parseMcpToolCall = (name: string, rawArgs: unknown): Result<McpToolCall, McpError> => {
   if (!isMcpToolName(name)) {
     return err({ code: 'unknown_tool', message: `Unknown tool: ${name}` });
@@ -320,6 +343,24 @@ export const parseMcpToolCall = (name: string, rawArgs: unknown): Result<McpTool
         },
       });
     }
+    case 'tasks_tree': {
+      const parsed = toolSchemas.tasks_tree.safeParse(argsInput);
+      if (!parsed.success) {
+        return err({
+          code: 'invalid_request',
+          message: `Invalid arguments for ${name}: ${formatZodIssues(parsed.error.issues)}`,
+        });
+      }
+      const d = parsed.data;
+      return ok({
+        tool: name,
+        args: {
+          ...(d.taskListId !== undefined ? { taskListId: d.taskListId } : {}),
+          ...(d.allLists !== undefined ? { allLists: d.allLists } : {}),
+          ...(d.includeCompleted !== undefined ? { includeCompleted: d.includeCompleted } : {}),
+        },
+      });
+    }
     case 'tasks_create': {
       const parsed = toolSchemas.tasks_create.safeParse(argsInput);
       if (!parsed.success) {
@@ -336,6 +377,7 @@ export const parseMcpToolCall = (name: string, rawArgs: unknown): Result<McpTool
           ...(d.taskListId !== undefined ? { taskListId: d.taskListId } : {}),
           ...(d.notes !== undefined ? { notes: d.notes } : {}),
           ...(d.due !== undefined ? { due: d.due } : {}),
+          ...(d.deadline !== undefined ? { deadline: d.deadline } : {}),
           ...(d.parent !== undefined ? { parent: d.parent } : {}),
           ...(d.previous !== undefined ? { previous: d.previous } : {}),
         },
@@ -358,6 +400,7 @@ export const parseMcpToolCall = (name: string, rawArgs: unknown): Result<McpTool
           ...(d.title !== undefined ? { title: d.title } : {}),
           ...(d.notes !== undefined ? { notes: d.notes } : {}),
           ...(d.due !== undefined ? { due: d.due } : {}),
+          ...(d.deadline !== undefined ? { deadline: d.deadline } : {}),
           ...(d.status !== undefined ? { status: d.status } : {}),
         },
       });
@@ -413,6 +456,62 @@ export const parseMcpToolCall = (name: string, rawArgs: unknown): Result<McpTool
         args: {
           ...(d.taskListId !== undefined ? { taskListId: d.taskListId } : {}),
         },
+      });
+    }
+    case 'tasks_complete_tree':
+    case 'tasks_undelete': {
+      const parsed = toolSchemas[name].safeParse(argsInput);
+      if (!parsed.success) {
+        return err({
+          code: 'invalid_request',
+          message: `Invalid arguments for ${name}: ${formatZodIssues(parsed.error.issues)}`,
+        });
+      }
+      const d = parsed.data;
+      const args = { taskId: d.taskId, ...(d.taskListId !== undefined ? { taskListId: d.taskListId } : {}) };
+      return ok(name === 'tasks_complete_tree' ? { tool: name, args } : { tool: name, args });
+    }
+    case 'accounts_list': {
+      const parsed = toolSchemas.accounts_list.safeParse(argsInput);
+      if (!parsed.success) {
+        return err({
+          code: 'invalid_request',
+          message: `Invalid arguments for ${name}: ${formatZodIssues(parsed.error.issues)}`,
+        });
+      }
+      return ok({ tool: name, args: {} });
+    }
+    case 'tasks_move_tree': {
+      const parsed = toolSchemas.tasks_move_tree.safeParse(argsInput);
+      if (!parsed.success) {
+        return err({
+          code: 'invalid_request',
+          message: `Invalid arguments for ${name}: ${formatZodIssues(parsed.error.issues)}`,
+        });
+      }
+      const d = parsed.data;
+      return ok({
+        tool: name,
+        args: {
+          taskId: d.taskId,
+          destinationTasklist: d.destinationTasklist,
+          ...(d.taskListId !== undefined ? { taskListId: d.taskListId } : {}),
+          ...(d.previous !== undefined ? { previous: d.previous } : {}),
+        },
+      });
+    }
+    case 'tasks_create_many': {
+      const parsed = toolSchemas.tasks_create_many.safeParse(argsInput);
+      if (!parsed.success) {
+        return err({
+          code: 'invalid_request',
+          message: `Invalid arguments for ${name}: ${formatZodIssues(parsed.error.issues)}`,
+        });
+      }
+      const d = parsed.data;
+      return ok({
+        tool: name,
+        args: { outline: d.outline, ...(d.taskListId !== undefined ? { taskListId: d.taskListId } : {}) },
       });
     }
     default:

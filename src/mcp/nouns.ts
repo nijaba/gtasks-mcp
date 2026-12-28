@@ -3,6 +3,8 @@ import type { TaskId, TaskListId } from '../shared/types.ts';
 export const MCP_RESOURCE_URI_PREFIX = 'gtasks:///lists/' as const;
 export const MCP_RESOURCE_TEMPLATE_URI = 'gtasks:///lists/{taskListId}/tasks/{taskId}' as const;
 export const DEFAULT_RESOURCE_PAGE_SIZE = 20;
+/** The longest one MCP tool call may keep calling Google Tasks API: checked before each call and retry (D44). */
+export const MCP_TOOL_CALL_DEADLINE_MS = 120_000;
 
 export const MCP_TOOL_NAMES = [
   'tasklists_list',
@@ -13,14 +15,25 @@ export const MCP_TOOL_NAMES = [
   'tasks_list',
   'tasks_get',
   'tasks_search',
+  'tasks_tree',
   'tasks_create',
   'tasks_update',
   'tasks_move',
   'tasks_delete',
   'tasks_clear',
+  'tasks_move_tree',
+  'tasks_complete_tree',
+  'tasks_create_many',
+  'tasks_undelete',
+  'accounts_list',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
+
+/** An argument naming a Task List by title, and the id argument it stands in for (D38). */
+export type TaskListTitleArg =
+  | { readonly titleArg: 'taskListTitle'; readonly idArg: 'taskListId' }
+  | { readonly titleArg: 'destinationTasklistTitle'; readonly idArg: 'destinationTasklist' };
 
 export type McpToolAnnotations = {
   readonly readOnlyHint: boolean;
@@ -44,10 +57,33 @@ export type McpToolInputSchema = {
   readonly additionalProperties: false;
 };
 
+/** A JSON Schema node describing part of a tool's Structured Content (D37). */
+export type McpOutputSchemaNode =
+  | {
+      readonly type: 'string' | 'boolean' | 'integer';
+      readonly description?: string;
+      readonly enum?: readonly string[];
+    }
+  | { readonly type: 'array'; readonly description?: string; readonly items: McpOutputSchemaNode }
+  | {
+      readonly type: 'object';
+      readonly description?: string;
+      readonly properties: Readonly<Record<string, McpOutputSchemaNode>>;
+      readonly required?: readonly string[];
+    };
+
+/** A tool's `outputSchema`: the shape of the Structured Content it returns on success (D37). */
+export type McpToolOutputSchema = {
+  readonly type: 'object';
+  readonly properties: Readonly<Record<string, McpOutputSchemaNode>>;
+  readonly required: readonly string[];
+};
+
 export type McpToolDefinition = {
   readonly name: McpToolName;
   readonly description: string;
   readonly inputSchema: McpToolInputSchema;
+  readonly outputSchema: McpToolOutputSchema;
   readonly annotations: McpToolAnnotations;
 };
 
@@ -121,12 +157,17 @@ export type McpToolCall =
       };
     }
   | {
+      readonly tool: 'tasks_tree';
+      readonly args: { readonly taskListId?: string; readonly allLists?: boolean; readonly includeCompleted?: boolean };
+    }
+  | {
       readonly tool: 'tasks_create';
       readonly args: {
         readonly taskListId?: string;
         readonly title: string;
         readonly notes?: string;
         readonly due?: string;
+        readonly deadline?: string;
         readonly parent?: string;
         readonly previous?: string;
       };
@@ -139,6 +180,7 @@ export type McpToolCall =
         readonly title?: string;
         readonly notes?: string | null;
         readonly due?: string | null;
+        readonly deadline?: string | null;
         readonly status?: 'needsAction' | 'completed';
       };
     }
@@ -159,12 +201,25 @@ export type McpToolCall =
   | {
       readonly tool: 'tasks_clear';
       readonly args: { readonly taskListId?: string };
-    };
+    }
+  | {
+      readonly tool: 'tasks_move_tree';
+      readonly args: OneTaskArgs & { readonly destinationTasklist: string; readonly previous?: string };
+    }
+  | { readonly tool: 'tasks_complete_tree'; readonly args: OneTaskArgs }
+  | { readonly tool: 'tasks_undelete'; readonly args: OneTaskArgs }
+  | { readonly tool: 'accounts_list'; readonly args: Record<string, never> }
+  | { readonly tool: 'tasks_create_many'; readonly args: { readonly taskListId?: string; readonly outline: string } };
 
-export type McpToolResult = {
-  readonly text: string;
-  readonly isError: boolean;
-};
+/** Structured Content: the JSON object a successful tool call returns beside its text (D37). */
+export type McpStructuredContent = Readonly<Record<string, unknown>>;
+
+/** Arguments of the tools that act on one task by id (D40, D42). */
+type OneTaskArgs = { readonly taskListId?: string; readonly taskId: string };
+
+export type McpToolResult =
+  | { readonly isError: false; readonly text: string; readonly structured: McpStructuredContent }
+  | { readonly isError: true; readonly text: string };
 
 export type TaskResourceItem = {
   readonly uri: string;

@@ -28,7 +28,7 @@ tests verifying `stdout` JSON-RPC hygiene and lazy unauthenticated startup).
 
 | Component | Behavior |
 |---|---|
-| `createGTasksMcpServer(service, options?)` | Registers MCP `Server` (`name: "gtasks-mcp"`, `version: "2.0.0"`, capabilities `{ tools: {}, resources: {} }`) handling `tools/list` (filtering to 5 read-only tools when `options.readOnly === true`; `D30`, `D32`), `tools/call`, `resources/list`, `resources/templates/list`, and `resources/read` via `McpService` (`D8`, `D9`, `D12`, `D25`). |
+| `createGTasksMcpServer(service, options?)` | Registers MCP `Server` (`name: "gtasks-mcp"`, `version: APP_VERSION`, capabilities `{ tools: {}, resources: {} }`) handling `tools/list` (filtering to 7 read-only tools when `options.readOnly === true`; `D30`, `D32`, `D45`), `tools/call`, `resources/list`, `resources/templates/list`, and `resources/read` via `McpService` (`D8`, `D9`, `D12`, `D25`). |
 | `resources/list` & `resources/read` errors | Throws `McpError` with `ErrorCode.InvalidParams` on invalid cursor/URI or `ErrorCode.InternalError` on missing/auth/upstream failures with redacted messages (`I6`). Omits `nextCursor` when undefined (never `null`; `D9`). |
 | `tools/call` results | Returns `{ content: [{ type: 'text', text }], isError: true }` on domain, validation, unknown-tool, lazy-auth, and upstream errors (`D10`, `D23`, `I6`). |
 | `src/index.ts` | Dispatches `stdio` (default) or `--http` (`D26`) with `--read-only` / `GTASKS_READ_ONLY` (`D30`) and `GTASKS_API_BASE_URL` (`D28`); never blocks on credentials (`D23`), never launches a browser (`I3`), never writes non-JSON-RPC bytes to `stdout` (`I3`), and resolves/refreshes OAuth access tokens lazily per call via `AuthRuntime` + `createGTasksRestClient` (`D15`, `D19`). |
@@ -36,7 +36,7 @@ tests verifying `stdout` JSON-RPC hygiene and lazy unauthenticated startup).
 ## Tests
 
 - **In-memory SDK transport tests** (`src/integrations/mcp/server.test.ts`): full `Client` ↔ `Server` handshake over
-  `InMemoryTransport` covering `tools/list` (13 tools), `resources/templates/list`, `tools/call` (tasklists, tasks,
+  `InMemoryTransport` covering `tools/list` (19 tools), `resources/templates/list`, `tools/call` (tasklists, tasks,
   `isError` on `@default` delete & unknown tool & lazy auth failure), `resources/list` composite pagination omitting
   final `nextCursor`, and O(1) `resources/read`.
 - **Real `stdio` subprocess test** (`src/integrations/mcp/server.test.ts`): spawns `bun run src/index.ts` with an empty
